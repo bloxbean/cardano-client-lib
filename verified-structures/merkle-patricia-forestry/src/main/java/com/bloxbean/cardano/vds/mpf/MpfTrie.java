@@ -13,6 +13,8 @@ import com.bloxbean.cardano.vds.mpf.commitment.MpfCommitmentScheme;
 import com.bloxbean.cardano.vds.mpf.proof.ProofFormatter;
 import com.bloxbean.cardano.vds.mpf.proof.ProofSerializer;
 import com.bloxbean.cardano.vds.mpf.proof.TraversalProof;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -20,6 +22,9 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
 
 /**
  * Merkle Patricia Forestry Trie - the primary API for Cardano developers.
@@ -76,6 +81,12 @@ import java.util.Optional;
  */
 public final class MpfTrie {
     /**
+     * System property that sets the default of {@link #setParallelBatch(boolean)} for new tries: {@code true}
+     * enables the subtree batch update in {@link #applyBatch(List, Executor)}. Default {@code false}.
+     */
+    public static final String PARALLEL_BATCH_PROPERTY = "com.bloxbean.cardano.vds.mpf.parallelBatch";
+
+    /**
      * The underlying trie implementation.
      */
     private final Impl impl;
@@ -84,6 +95,11 @@ public final class MpfTrie {
      * The hash function used to hash keys before storage.
      */
     private final HashFunction hashFn;
+
+    /**
+     * Whether {@link #applyBatch} updates the root's subtrees as separate tasks.
+     */
+    private boolean parallelBatch = Boolean.getBoolean(PARALLEL_BATCH_PROPERTY);
 
 
     /**
@@ -313,6 +329,96 @@ public final class MpfTrie {
      */
     public void delete(byte[] key) {
         impl.delete(hashFn.digest(key));
+    }
+
+    /**
+     * Applies a batch of puts and deletes, in list order.
+     *
+     * <p>Equivalent to {@link #applyBatch(List, Executor)} with a same-thread executor.</p>
+     *
+     * @param mutations the puts and deletes to apply
+     * @throws NullPointerException if {@code mutations} or one of its elements is null
+     * @since 0.8.0
+     */
+    public void applyBatch(List<Mutation> mutations) {
+        applyBatch(mutations, Runnable::run);
+    }
+
+    /**
+     * Applies a batch of puts and deletes, in list order.
+     *
+     * <p>The resulting root is the root obtained by calling {@link #put(byte[], byte[])} and
+     * {@link #delete(byte[])} for each mutation in order; it depends only on the final key/value set. When a key
+     * appears several times, its last mutation wins.</p>
+     *
+     * <p>With {@link #setParallelBatch(boolean) parallel batch} off (the default), this runs exactly that per-key
+     * loop on the calling thread and does not use {@code executor}.</p>
+     *
+     * <p>With it on, each key is hashed once and the mutations are grouped by the first nibble of the hashed key.
+     * When the current root is a branch, the subtree under each touched child is updated serially by its own task
+     * on {@code executor}, and the root branch is then rebuilt once on the calling thread. Each task writes to its
+     * own buffer; after all tasks succeed, the buffered nodes reachable from the new subtree roots are written to
+     * the node store on the calling thread, child by child in nibble order, followed by the new root. The written
+     * node set therefore does not depend on the executor or on thread timing; it can be smaller than the per-key
+     * loop's, which also writes intermediate nodes that later mutations replace. The per-key loop runs instead
+     * when the root is not a branch (empty trie, single leaf or extension), when the update leaves the root with
+     * fewer than two children, or when a task does not find a node in the store. A same-thread executor (for
+     * example {@code Runnable::run}) runs the same algorithm without parallelism.</p>
+     *
+     * <p>Requirements in parallel mode: the node store must allow concurrent {@code get} calls while the tasks run
+     * (it receives no writes during that time), and the hash function and commitment scheme must be thread-safe.
+     * The tasks read the store from executor threads: nodes that the store exposes only to the calling thread (for
+     * example nodes staged in a thread-bound write batch) are not found there, and the batch then runs the per-key
+     * loop on the calling thread.</p>
+     *
+     * <p>If a task fails, nothing is written to the node store, the root is unchanged and the failure is thrown
+     * (unwrapped from {@link CompletionException}); the batch can be retried.</p>
+     *
+     * @param mutations the puts and deletes to apply
+     * @param executor  runs the subtree tasks in parallel mode
+     * @throws NullPointerException if {@code mutations}, one of its elements, or {@code executor} is null
+     * @since 0.8.0
+     */
+    public void applyBatch(List<Mutation> mutations, Executor executor) {
+        Objects.requireNonNull(mutations, "mutations");
+        Objects.requireNonNull(executor, "executor");
+        for (Mutation m : mutations) {
+            Objects.requireNonNull(m, "mutation");
+        }
+        if (!parallelBatch) {
+            for (Mutation m : mutations) {
+                if (m.isDelete()) {
+                    delete(m.key);
+                } else {
+                    put(m.key, m.value);
+                }
+            }
+            return;
+        }
+        impl.applyBatch(mutations, executor);
+    }
+
+    /**
+     * Enables or disables the subtree batch update of {@link #applyBatch(List, Executor)}.
+     *
+     * <p>The default comes from the system property {@value #PARALLEL_BATCH_PROPERTY} and is {@code false} when it
+     * is not set. Both settings produce the same root.</p>
+     *
+     * @param enabled {@code true} to update the root's subtrees as separate tasks
+     * @since 0.8.0
+     */
+    public void setParallelBatch(boolean enabled) {
+        this.parallelBatch = enabled;
+    }
+
+    /**
+     * Returns whether {@link #applyBatch(List, Executor)} updates the root's subtrees as separate tasks.
+     *
+     * @return {@code true} when parallel batch is enabled
+     * @since 0.8.0
+     */
+    public boolean isParallelBatch() {
+        return parallelBatch;
     }
 
     /**
@@ -707,6 +813,63 @@ public final class MpfTrie {
     }
 
     /**
+     * A put or a delete for {@link #applyBatch(List, Executor)}.
+     *
+     * <p>Holds the original (unhashed) key; the arrays are not copied.</p>
+     *
+     * @since 0.8.0
+     */
+    public static final class Mutation {
+        private final byte[] key;
+        private final byte[] value;
+
+        private Mutation(byte[] key, byte[] value) {
+            this.key = Objects.requireNonNull(key, "key");
+            this.value = value;
+        }
+
+        /**
+         * A put of {@code value} under {@code key}.
+         *
+         * @param key   the original key (hashed by the trie)
+         * @param value the value, not null (use {@link #delete(byte[])} to remove a key)
+         * @return the mutation
+         * @throws NullPointerException     if key is null
+         * @throws IllegalArgumentException if value is null
+         */
+        public static Mutation put(byte[] key, byte[] value) {
+            if (value == null) throw new IllegalArgumentException("value cannot be null; use delete");
+            return new Mutation(key, value);
+        }
+
+        /**
+         * A delete of {@code key}; deleting an absent key has no effect.
+         *
+         * @param key the original key (hashed by the trie)
+         * @return the mutation
+         * @throws NullPointerException if key is null
+         */
+        public static Mutation delete(byte[] key) {
+            return new Mutation(key, null);
+        }
+
+        /** @return the original key */
+        public byte[] getKey() {
+            return key;
+        }
+
+        /** @return the value of a put, or {@code null} for a delete */
+        public byte[] getValue() {
+            return value;
+        }
+
+        /** @return {@code true} for a delete */
+        public boolean isDelete() {
+            return value == null;
+        }
+    }
+
+    /**
      * Private implementation of the Merkle Patricia Trie data structure.
      *
      * <p>This class implements a hexary (16-way) Merkle Patricia Trie following the Ethereum
@@ -720,6 +883,8 @@ public final class MpfTrie {
      * </ul>
      */
     private static final class Impl {
+        private static final Logger log = LoggerFactory.getLogger(MpfTrie.class);
+
         private final HashFunction hashFn;
         private final NodePersistence persistence;
         private final CommitmentScheme commitments;
@@ -790,6 +955,166 @@ public final class MpfTrie {
             NodeHash result = putAtNew(this.root, nibblePath, 0, value, key);
             this.root = result != null ? result.toBytes() : null;
             this.emptyRootAlias = null;
+        }
+
+        /**
+         * Batch update with subtree tasks; see {@link MpfTrie#applyBatch(List, Executor)}. Each key is hashed once.
+         */
+        void applyBatch(List<Mutation> batch, Executor executor) {
+            Mutation[] mutations = batch.toArray(new Mutation[0]);
+            int n = mutations.length;
+            if (n == 0) return;
+            byte[][] paths = new byte[n][];
+            for (int i = 0; i < n; i++) {
+                paths[i] = hashFn.digest(mutations[i].key);
+            }
+            if (!applyBySubtree(mutations, paths, executor)) {
+                for (int i = 0; i < n; i++) {
+                    Mutation m = mutations[i];
+                    if (m.isDelete()) {
+                        delete(paths[i]);
+                    } else {
+                        put(paths[i], m.value, m.key);
+                    }
+                }
+            }
+        }
+
+        /**
+         * Updates each touched child subtree of a root branch as one task, then rebuilds the root.
+         *
+         * @return {@code false} (with nothing written) when the per-key loop must run instead
+         */
+        private boolean applyBySubtree(Mutation[] mutations, byte[][] paths, Executor executor) {
+            if (this.root == null) return false;
+            Node rootNode = persistence.load(NodeHash.of(this.root));
+            if (!(rootNode instanceof BranchNode)) return false;
+            BranchNode rootBranch = (BranchNode) rootNode;
+            if (rootBranch.getValue() != null) return false;
+
+            int n = paths.length;
+            int[][] nibbles = new int[n][];
+            int[] counts = new int[16];
+            for (int i = 0; i < n; i++) {
+                nibbles[i] = Nibbles.toNibbles(paths[i]);
+                if (nibbles[i].length == 0) return false;
+                counts[nibbles[i][0]]++;
+            }
+            int[][] partitions = new int[16][];
+            for (int c = 0; c < 16; c++) {
+                partitions[c] = new int[counts[c]];
+            }
+            int[] fill = new int[16];
+            for (int i = 0; i < n; i++) {
+                int c = nibbles[i][0];
+                partitions[c][fill[c]++] = i;
+            }
+
+            byte[][] children = rootBranch.getChildren();
+            NodeStore store = persistence.getUnderlyingStore();
+            @SuppressWarnings("unchecked")
+            CompletableFuture<SubtreeResult>[] futures = new CompletableFuture[16];
+            RuntimeException submitFailure = null;
+            for (int c = 0; c < 16 && submitFailure == null; c++) {
+                if (partitions[c].length == 0) continue;
+                int[] indexes = partitions[c];
+                byte[] childHash = children[c];
+                try {
+                    futures[c] = CompletableFuture.supplyAsync(
+                            () -> updateSubtree(store, childHash, indexes, mutations, nibbles), executor);
+                } catch (RuntimeException e) {
+                    submitFailure = e;
+                }
+            }
+            awaitAll(futures);
+            if (submitFailure != null) throw submitFailure;
+
+            SubtreeResult[] results = new SubtreeResult[16];
+            Throwable failure = null;
+            boolean missingNode = false;
+            for (int c = 0; c < 16; c++) {
+                if (futures[c] == null) continue;
+                try {
+                    results[c] = futures[c].join();
+                } catch (CompletionException e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    if (isMissingNode(cause)) {
+                        missingNode = true;
+                    } else if (failure == null) {
+                        failure = cause;
+                    }
+                }
+            }
+            if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+            if (failure instanceof Error) throw (Error) failure;
+            if (failure != null) throw new CompletionException(failure);
+            if (missingNode) {
+                log.debug("Batch update falls back to the per-key loop: a node was not found by a subtree task");
+                return false;
+            }
+
+            int remaining = 0;
+            for (int c = 0; c < 16; c++) {
+                if (results[c] != null) children[c] = results[c].hash;
+                if (children[c] != null) remaining++;
+            }
+            if (remaining < 2) return false;
+
+            for (int c = 0; c < 16; c++) {
+                if (results[c] == null) continue;
+                for (byte[][] write : results[c].writes) {
+                    store.put(write[0], write[1]);
+                }
+            }
+            NodeHash newRoot = persistence.persist(BranchNode.builder().children(children).build());
+            this.root = newRoot.toBytes();
+            this.emptyRootAlias = null;
+            return true;
+        }
+
+        /** Applies one partition's mutations, in order, to the subtree under a root child, starting at depth 1. */
+        private SubtreeResult updateSubtree(NodeStore store, byte[] childHash, int[] indexes,
+                                            Mutation[] mutations, int[][] nibbles) {
+            BufferedNodeStore buffer = new BufferedNodeStore(store);
+            NodePersistence taskPersistence = new NodePersistence(buffer, commitments, hashFn);
+            byte[] hash = childHash;
+            for (int i : indexes) {
+                Mutation m = mutations[i];
+                NodeHash result = m.isDelete()
+                        ? deleteAt(taskPersistence, hash, nibbles[i], 1)
+                        : putAt(taskPersistence, hash, nibbles[i], 1, m.value, m.key);
+                hash = result != null ? result.toBytes() : null;
+            }
+            return new SubtreeResult(hash, buffer.reachableWrites(hash));
+        }
+
+        private static void awaitAll(CompletableFuture<?>[] futures) {
+            List<CompletableFuture<?>> submitted = new ArrayList<>(16);
+            for (CompletableFuture<?> f : futures) {
+                if (f != null) submitted.add(f);
+            }
+            CompletableFuture.allOf(submitted.toArray(new CompletableFuture[0]))
+                    .handle((ignored, error) -> null)
+                    .join();
+        }
+
+        private static boolean isMissingNode(Throwable t) {
+            for (Throwable c = t; c != null; c = c.getCause()) {
+                if (c instanceof BufferedNodeStore.MissingNodeException) return true;
+                if (c.getCause() == c) break;
+            }
+            return false;
+        }
+
+        /** New subtree root (null when the subtree became empty) and the nodes to write for it. */
+        private static final class SubtreeResult {
+            final byte[] hash;
+            final List<byte[][]> writes;
+
+            SubtreeResult(byte[] hash, List<byte[][]> writes) {
+                this.hash = hash;
+                this.writes = writes;
+            }
         }
 
         /**
@@ -1095,6 +1420,11 @@ public final class MpfTrie {
          * Visitor-based implementation for inserting values using immutable nodes.
          */
         private NodeHash putAtNew(byte[] nodeHash, int[] keyNibbles, int position, byte[] value, byte[] key) {
+            return putAt(persistence, nodeHash, keyNibbles, position, value, key);
+        }
+
+        private static NodeHash putAt(NodePersistence persistence, byte[] nodeHash, int[] keyNibbles, int position,
+                                      byte[] value, byte[] key) {
             if (nodeHash == null) {
                 int[] remainingNibbles = NibbleArrays.slice(keyNibbles, position, keyNibbles.length);
                 byte[] hp = Nibbles.packHP(true, remainingNibbles);
@@ -1135,6 +1465,11 @@ public final class MpfTrie {
          * Visitor-based implementation for deleting values using immutable nodes.
          */
         private NodeHash deleteAtNew(byte[] nodeHash, int[] keyNibbles, int position) {
+            return deleteAt(persistence, nodeHash, keyNibbles, position);
+        }
+
+        private static NodeHash deleteAt(NodePersistence persistence, byte[] nodeHash, int[] keyNibbles,
+                                         int position) {
             if (nodeHash == null) {
                 return null;
             }
