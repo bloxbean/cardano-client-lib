@@ -26,6 +26,11 @@ public class TestNodeStore implements NodeStore {
         store.remove(toHex(key));
     }
 
+    @Override
+    public boolean supportsConcurrentReads() {
+        return true;
+    }
+
     public void clear() {
         store.clear();
     }

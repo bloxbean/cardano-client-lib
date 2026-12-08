@@ -63,6 +63,17 @@ public class RdbmsNodeStore implements NodeStore, AutoCloseable {
         this(config, (byte) 0x00);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>{@code true} unless an {@code RdbmsNodeStore} transaction is open on the calling thread. Each concurrent read
+     * borrows its own connection from the data source.</p>
+     */
+    @Override
+    public boolean supportsConcurrentReads() {
+        return TL_CONNECTION.get() == null && TL_STAGED.get() == null;
+    }
+
     @Override
     public byte[] get(byte[] hash) {
         // Check ThreadLocal cache first (for batch read-your-writes)

@@ -1,5 +1,6 @@
 package com.bloxbean.cardano.vds.mpf.rocksdb;
 
+import com.bloxbean.cardano.vds.core.api.NodeStore;
 import com.bloxbean.cardano.vds.mpf.MpfTrie;
 import com.bloxbean.cardano.vds.mpf.MpfTrie.Mutation;
 import org.junit.jupiter.api.Test;
@@ -7,12 +8,15 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.rocksdb.WriteBatch;
 import org.rocksdb.WriteOptions;
 
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -23,8 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
 /**
  * Micro-benchmark of {@link MpfTrie#applyBatch(List, Executor)} on RocksDB: per-key loop against the subtree batch
- * update on 4 and 8 threads, over a base trie of 100k keys. Each batch runs inside a {@code withBatch} session and
- * is written to the database; the timing includes the write.
+ * update on 4 and 8 threads, over a base trie of 100k keys. Each batch writes its nodes into an in-memory overlay
+ * over the store (reads fall through to RocksDB), and the overlay is then written to the database in one
+ * {@code WriteBatch}; the timing includes that write.
  *
  * <p>Run with {@code MPF_BATCH_BENCH=true ./gradlew :verified-structures:merkle-patricia-forestry-rocksdb:test
  * --tests '*MpfApplyBatchRocksDbBenchmark'}. Optional: {@code MPF_BATCH_BENCH_BASE} (base keys, default 100000),
@@ -69,13 +74,15 @@ class MpfApplyBatchRocksDbBenchmark {
                     List<Mutation> batch = workload(new Random(batchSize * 31L + iter), baseKeys, batchSize);
                     byte[] expected = null;
                     for (int m = 0; m < modes.length; m++) {
-                        MpfTrie trie = new MpfTrie(store, baseRoot);
+                        OverlayStore overlay = new OverlayStore(store);
+                        MpfTrie trie = new MpfTrie(overlay, baseRoot);
                         Executor executor = Runnable::run;
                         if (!modes[m].equals("serial")) trie.setParallelBatch(true);
                         if (modes[m].equals("pool4")) executor = pool4;
                         if (modes[m].equals("pool8")) executor = pool8;
                         long t0 = System.nanoTime();
-                        commit(store, trie, batch, executor);
+                        trie.applyBatch(batch, executor);
+                        overlay.commit();
                         long elapsed = System.nanoTime() - t0;
                         if (expected == null) expected = trie.getRootHash();
                         else assertArrayEquals(expected, trie.getRootHash(), modes[m]);
@@ -93,6 +100,46 @@ class MpfApplyBatchRocksDbBenchmark {
             pool8.shutdownNow();
             try (Stream<Path> files = Files.walk(dir)) {
                 files.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
+    /** Buffers writes in memory over the store; reads see the buffer, then RocksDB. */
+    private static final class OverlayStore implements NodeStore {
+        private final RocksDbNodeStore base;
+        private final Map<ByteBuffer, byte[]> writes = new LinkedHashMap<>();
+
+        OverlayStore(RocksDbNodeStore base) {
+            this.base = base;
+        }
+
+        @Override
+        public byte[] get(byte[] hash) {
+            byte[] v = writes.get(ByteBuffer.wrap(hash));
+            return v != null ? v : base.get(hash);
+        }
+
+        @Override
+        public void put(byte[] hash, byte[] nodeBytes) {
+            writes.put(ByteBuffer.wrap(hash.clone()), nodeBytes);
+        }
+
+        @Override
+        public void delete(byte[] hash) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean supportsConcurrentReads() {
+            return base.supportsConcurrentReads();
+        }
+
+        void commit() throws Exception {
+            try (WriteBatch wb = new WriteBatch(); WriteOptions wo = new WriteOptions()) {
+                for (Map.Entry<ByteBuffer, byte[]> e : writes.entrySet()) {
+                    wb.put(base.nodesHandle(), base.keyPrefixer().prefix(e.getKey().array()), e.getValue());
+                }
+                base.db().write(wo, wb);
             }
         }
     }

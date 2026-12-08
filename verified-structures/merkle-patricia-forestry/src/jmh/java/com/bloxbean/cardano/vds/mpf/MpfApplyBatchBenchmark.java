@@ -116,6 +116,11 @@ public class MpfApplyBatchBenchmark {
         public void delete(byte[] hash) {
             nodes.remove(ByteBuffer.wrap(hash));
         }
+
+        @Override
+        public boolean supportsConcurrentReads() {
+            return true;
+        }
     }
 
     private static byte[] bytes(Random rnd, int length) {

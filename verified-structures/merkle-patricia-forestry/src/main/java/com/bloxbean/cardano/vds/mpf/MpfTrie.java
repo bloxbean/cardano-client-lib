@@ -22,9 +22,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.IntFunction;
 
 /**
  * Merkle Patricia Forestry Trie - the primary API for Cardano developers.
@@ -355,27 +356,39 @@ public final class MpfTrie {
      * loop on the calling thread and does not use {@code executor}.</p>
      *
      * <p>With it on, each key is hashed once and the mutations are grouped by the first nibble of the hashed key.
-     * When the current root is a branch, the subtree under each touched child is updated serially by its own task
-     * on {@code executor}, and the root branch is then rebuilt once on the calling thread. Each task writes to its
-     * own buffer; after all tasks succeed, the buffered nodes reachable from the new subtree roots are written to
-     * the node store on the calling thread, child by child in nibble order, followed by the new root. The written
-     * node set therefore does not depend on the executor or on thread timing; it can be smaller than the per-key
-     * loop's, which also writes intermediate nodes that later mutations replace. The per-key loop runs instead
-     * when the root is not a branch (empty trie, single leaf or extension), when the update leaves the root with
-     * fewer than two children, or when a task does not find a node in the store. A same-thread executor (for
-     * example {@code Runnable::run}) runs the same algorithm without parallelism.</p>
+     * When the current root is a branch, the subtree under each touched child is updated serially by one task, and
+     * the root branch is then rebuilt once on the calling thread. The calling thread runs tasks itself and submits
+     * at most one fewer helper runnables to {@code executor}; helpers and the calling thread take tasks from a
+     * shared queue. Any executor therefore works, including a busy one or one whose only thread is the caller's: in
+     * the worst case the calling thread runs every task. A rejected submission leaves its share of the work to the
+     * calling thread, and a helper that starts after the batch has finished returns at once. A same-thread executor
+     * (for example {@code Runnable::run}) runs the same algorithm without parallelism.</p>
      *
-     * <p>Requirements in parallel mode: the node store must allow concurrent {@code get} calls while the tasks run
-     * (it receives no writes during that time), and the hash function and commitment scheme must be thread-safe.
-     * The tasks read the store from executor threads: nodes that the store exposes only to the calling thread (for
-     * example nodes staged in a thread-bound write batch) are not found there, and the batch then runs the per-key
-     * loop on the calling thread.</p>
+     * <p>Each task writes to its own buffer. After all tasks succeed, the buffered nodes reachable from the new
+     * subtree roots are written to the node store on the calling thread, child by child in nibble order, followed by
+     * the new root. These writes depend only on the trie and the batch, not on the executor or thread timing, and
+     * leave out the intermediate nodes that the per-key loop also stores when a later mutation replaces them. The
+     * per-key loop runs instead (and writes what it writes) when the root is not a branch (empty trie, single leaf
+     * or extension), when the update leaves the root with fewer than two children, or when a task does not find a
+     * node in the store. The root and the entries are the same either way.</p>
      *
-     * <p>If a task fails, nothing is written to the node store, the root is unchanged and the failure is thrown
-     * (unwrapped from {@link CompletionException}); the batch can be retried.</p>
+     * <p>Tasks read the store from helper threads only when {@link NodeStore#supportsConcurrentReads()} returns
+     * {@code true} on the calling thread; otherwise every task runs on the calling thread, with the same writes. A
+     * store with a thread-bound session open (for example {@code RocksDbNodeStore.withBatch}) reports
+     * {@code false}, so a batch inside a session runs on the calling thread; to read in parallel, apply one batch
+     * per session or commit the session between batches. The hash function and commitment scheme must be
+     * thread-safe.</p>
+     *
+     * <p>Failures: if a task fails, nothing is written to the node store, the root is unchanged and the failure is
+     * thrown; the batch can be retried. If the store fails while the calling thread writes the buffered nodes, some
+     * of them may already be stored, as with the per-key loop; the root changes only after every write succeeded.
+     * When the per-key loop runs (flag off, or one of the cases above), each mutation updates the root as it is
+     * applied, so a failure leaves the earlier mutations applied, as with separate {@code put}/{@code delete}
+     * calls. If submitting to the executor throws anything but {@link RejectedExecutionException}, the tasks already
+     * started finish before it is rethrown. No task reads the store after this method returns or throws.</p>
      *
      * @param mutations the puts and deletes to apply
-     * @param executor  runs the subtree tasks in parallel mode
+     * @param executor  runs helper tasks in parallel mode
      * @throws NullPointerException if {@code mutations}, one of its elements, or {@code executor} is null
      * @since 0.8.0
      */
@@ -966,7 +979,7 @@ public final class MpfTrie {
             if (n == 0) return;
             byte[][] paths = new byte[n][];
             for (int i = 0; i < n; i++) {
-                paths[i] = hashFn.digest(mutations[i].key);
+                paths[i] = hashFn.digest(mutations[i].key).clone();
             }
             if (!applyBySubtree(mutations, paths, executor)) {
                 for (int i = 0; i < n; i++) {
@@ -1012,42 +1025,54 @@ public final class MpfTrie {
 
             byte[][] children = rootBranch.getChildren();
             NodeStore store = persistence.getUnderlyingStore();
-            @SuppressWarnings("unchecked")
-            CompletableFuture<SubtreeResult>[] futures = new CompletableFuture[16];
-            RuntimeException submitFailure = null;
-            for (int c = 0; c < 16 && submitFailure == null; c++) {
-                if (partitions[c].length == 0) continue;
-                int[] indexes = partitions[c];
-                byte[] childHash = children[c];
-                try {
-                    futures[c] = CompletableFuture.supplyAsync(
-                            () -> updateSubtree(store, childHash, indexes, mutations, nibbles), executor);
-                } catch (RuntimeException e) {
-                    submitFailure = e;
-                }
+            int taskCount = 0;
+            for (int c = 0; c < 16; c++) {
+                if (partitions[c].length > 0) taskCount++;
             }
-            awaitAll(futures);
-            if (submitFailure != null) throw submitFailure;
+            int[] slots = new int[taskCount];
+            for (int c = 0, t = 0; c < 16; c++) {
+                if (partitions[c].length > 0) slots[t++] = c;
+            }
+            byte[][] baseChildren = children.clone();
+            SubtreeTasks tasks = new SubtreeTasks(slots,
+                    c -> updateSubtree(store, baseChildren[c], partitions[c], mutations, nibbles));
 
-            SubtreeResult[] results = new SubtreeResult[16];
+            // Helpers claim tasks from the executor; the calling thread claims tasks too, so the batch completes
+            // even when the executor runs nothing (busy pool, or the caller holds its only thread). Stores that
+            // do not declare concurrent reads are read from the calling thread only.
+            Throwable submitFailure = null;
+            try {
+                if (store.supportsConcurrentReads()) {
+                    for (int h = 0; h < taskCount - 1; h++) {
+                        executor.execute(tasks::runClaimed);
+                    }
+                }
+            } catch (RejectedExecutionException e) {
+                // Fewer helpers: the calling thread runs the remaining tasks.
+            } catch (Throwable t) {
+                submitFailure = t;
+                tasks.close();
+            }
+            try {
+                if (submitFailure == null) tasks.runClaimed();
+            } finally {
+                tasks.awaitClaimed();
+            }
+            if (submitFailure != null) throw rethrow(submitFailure);
+
+            SubtreeResult[] results = tasks.results;
             Throwable failure = null;
             boolean missingNode = false;
             for (int c = 0; c < 16; c++) {
-                if (futures[c] == null) continue;
-                try {
-                    results[c] = futures[c].join();
-                } catch (CompletionException e) {
-                    Throwable cause = e.getCause() != null ? e.getCause() : e;
-                    if (isMissingNode(cause)) {
-                        missingNode = true;
-                    } else if (failure == null) {
-                        failure = cause;
-                    }
+                Throwable error = tasks.errors[c];
+                if (error == null) continue;
+                if (isMissingNode(error)) {
+                    missingNode = true;
+                } else if (failure == null) {
+                    failure = error;
                 }
             }
-            if (failure instanceof RuntimeException) throw (RuntimeException) failure;
-            if (failure instanceof Error) throw (Error) failure;
-            if (failure != null) throw new CompletionException(failure);
+            if (failure != null) throw rethrow(failure);
             if (missingNode) {
                 log.debug("Batch update falls back to the per-key loop: a node was not found by a subtree task");
                 return false;
@@ -1088,14 +1113,10 @@ public final class MpfTrie {
             return new SubtreeResult(hash, buffer.reachableWrites(hash));
         }
 
-        private static void awaitAll(CompletableFuture<?>[] futures) {
-            List<CompletableFuture<?>> submitted = new ArrayList<>(16);
-            for (CompletableFuture<?> f : futures) {
-                if (f != null) submitted.add(f);
-            }
-            CompletableFuture.allOf(submitted.toArray(new CompletableFuture[0]))
-                    .handle((ignored, error) -> null)
-                    .join();
+        private static RuntimeException rethrow(Throwable t) {
+            if (t instanceof RuntimeException) return (RuntimeException) t;
+            if (t instanceof Error) throw (Error) t;
+            return new CompletionException(t);
         }
 
         private static boolean isMissingNode(Throwable t) {
@@ -1104,6 +1125,71 @@ public final class MpfTrie {
                 if (c.getCause() == c) break;
             }
             return false;
+        }
+
+        /**
+         * The subtree tasks of one batch, claimed in nibble order by the calling thread and by helper runnables.
+         * Results and errors are published under the monitor that counts finished tasks.
+         */
+        private static final class SubtreeTasks {
+            private final int[] slots;
+            private final IntFunction<SubtreeResult> work;
+            final SubtreeResult[] results = new SubtreeResult[16];
+            final Throwable[] errors = new Throwable[16];
+            private int next;
+            private int finished;
+            private boolean closed;
+
+            SubtreeTasks(int[] slots, IntFunction<SubtreeResult> work) {
+                this.slots = slots;
+                this.work = work;
+            }
+
+            /** Runs tasks until none is left to claim; a failed task stops further claims. */
+            void runClaimed() {
+                int slot;
+                while ((slot = claim()) >= 0) {
+                    SubtreeResult result = null;
+                    Throwable error = null;
+                    try {
+                        result = work.apply(slot);
+                    } catch (Throwable t) {
+                        error = t;
+                    }
+                    finish(slot, result, error);
+                }
+            }
+
+            /** No further claims; tasks already claimed still run to the end. */
+            synchronized void close() {
+                closed = true;
+            }
+
+            /** Waits until every claimed task has finished. */
+            synchronized void awaitClaimed() {
+                boolean interrupted = false;
+                while (finished < next) {
+                    try {
+                        wait();
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+
+            private synchronized int claim() {
+                if (closed || next == slots.length) return -1;
+                return slots[next++];
+            }
+
+            private synchronized void finish(int slot, SubtreeResult result, Throwable error) {
+                results[slot] = result;
+                errors[slot] = error;
+                if (error != null) closed = true;
+                finished++;
+                notifyAll();
+            }
         }
 
         /** New subtree root (null when the subtree became empty) and the nodes to write for it. */

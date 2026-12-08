@@ -45,7 +45,7 @@ final class BufferedNodeStore implements NodeStore {
     @Override
     public void put(byte[] hash, byte[] nodeBytes) {
         Objects.requireNonNull(nodeBytes, "nodeBytes");
-        writes.put(new Key(hash), nodeBytes);
+        writes.put(new Key(hash.clone()), nodeBytes);
     }
 
     @Override

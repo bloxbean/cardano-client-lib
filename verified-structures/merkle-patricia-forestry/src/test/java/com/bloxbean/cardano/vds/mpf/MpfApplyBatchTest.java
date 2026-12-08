@@ -26,7 +26,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -300,19 +302,102 @@ class MpfApplyBatchTest {
     }
 
     @Test
-    void rejectedSubmissionWritesNothing() {
+    void rejectedSubmissionsLeaveTheTasksToTheCallingThread() {
         Scenario s = Scenario.random(91, 1000, 1500);
+        Outcome reference = run(s, SAME_THREAD);
         MemStore store = s.base.copy();
         MpfTrie trie = new MpfTrie(store, s.baseRoot);
         trie.setParallelBatch(true);
         AtomicInteger submitted = new AtomicInteger();
         Executor rejectsThird = r -> {
-            if (submitted.incrementAndGet() == 3) throw new RejectedExecutionException("full");
+            if (submitted.incrementAndGet() >= 3) throw new RejectedExecutionException("full");
             pool4.execute(r);
         };
-        assertThrows(RejectedExecutionException.class, () -> trie.applyBatch(s.batch, rejectsThird));
-        assertTrue(store.writes.isEmpty());
+        trie.applyBatch(s.batch, rejectsThird);
+        assertArrayEquals(reference.root, trie.getRootHash());
+        assertWritesEqual(reference.store.writes, store.writes, "rejected helpers");
+    }
+
+    @Test
+    void failingSubmissionDrainsAcceptedTasksBeforeRethrowing() throws Exception {
+        Scenario s = Scenario.random(92, 2000, 3000);
+        CountingStore store = new CountingStore(s.base.copy());
+        MpfTrie trie = new MpfTrie(store, s.baseRoot);
+        trie.setParallelBatch(true);
+        AtomicInteger submitted = new AtomicInteger();
+        Executor failsSecond = r -> {
+            if (submitted.incrementAndGet() == 2) throw new AssertionError("submission failure");
+            pool4.execute(r);
+        };
+        AssertionError e = assertThrows(AssertionError.class, () -> trie.applyBatch(s.batch, failsSecond));
+        assertEquals("submission failure", e.getMessage());
+        long reads = store.reads.get();
+        Thread.sleep(200);
+        assertEquals(reads, store.reads.get(), "no task reads the store after applyBatch throws");
+        assertTrue(store.inner.writes.isEmpty());
         assertArrayEquals(s.baseRoot, trie.getRootHash());
+    }
+
+    @Test
+    void callingFromTheExecutorsOnlyThreadCompletes() throws Exception {
+        Scenario s = Scenario.random(93, 2000, 3000);
+        Outcome reference = run(s, SAME_THREAD);
+        ExecutorService single = Executors.newSingleThreadExecutor();
+        try {
+            MemStore store = s.base.copy();
+            MpfTrie trie = new MpfTrie(store, s.baseRoot);
+            trie.setParallelBatch(true);
+            single.submit(() -> trie.applyBatch(s.batch, single)).get(60, TimeUnit.SECONDS);
+            assertArrayEquals(reference.root, trie.getRootHash());
+            assertWritesEqual(reference.store.writes, store.writes, "single-thread executor");
+        } finally {
+            single.shutdownNow();
+        }
+    }
+
+    @Test
+    void executorThatNeverRunsCompletesOnTheCallingThread() {
+        Scenario s = Scenario.random(94, 2000, 3000);
+        Outcome reference = run(s, SAME_THREAD);
+        CountingStore store = new CountingStore(s.base.copy());
+        MpfTrie trie = new MpfTrie(store, s.baseRoot);
+        trie.setParallelBatch(true);
+        List<Runnable> queued = new ArrayList<>();
+        trie.applyBatch(s.batch, queued::add);
+        assertFalse(queued.isEmpty());
+        assertArrayEquals(reference.root, trie.getRootHash());
+        assertWritesEqual(reference.store.writes, store.inner.writes, "never-running executor");
+
+        long reads = store.reads.get();
+        queued.forEach(Runnable::run);
+        assertEquals(reads, store.reads.get(), "late helpers find no task");
+    }
+
+    @Test
+    void storesWithoutConcurrentReadsRunOnTheCallingThread() {
+        Scenario s = Scenario.random(95, 2000, 3000);
+        Outcome reference = run(s, SAME_THREAD);
+        CountingStore store = new CountingStore(s.base.copy());
+        store.concurrentReads = false;
+        MpfTrie trie = new MpfTrie(store, s.baseRoot);
+        trie.setParallelBatch(true);
+        Executor failing = r -> {
+            throw new AssertionError("executor must not be used");
+        };
+        trie.applyBatch(s.batch, failing);
+        assertArrayEquals(reference.root, trie.getRootHash());
+        assertWritesEqual(reference.store.writes, store.inner.writes, "caller-only");
+    }
+
+    @Test
+    void bufferedWritesKeepTheirOwnKeyCopy() {
+        BufferedNodeStore buffer = new BufferedNodeStore(new MemStore());
+        byte[] hash = new byte[32];
+        Arrays.fill(hash, (byte) 1);
+        byte[] original = hash.clone();
+        buffer.put(hash, new byte[]{9});
+        Arrays.fill(hash, (byte) 2);
+        assertArrayEquals(new byte[]{9}, buffer.get(original));
     }
 
     @Test
@@ -603,10 +688,47 @@ class MpfApplyBatchTest {
             nodes.remove(HexUtil.encodeHexString(hash));
         }
 
+        @Override
+        public boolean supportsConcurrentReads() {
+            return true;
+        }
+
         MemStore copy() {
             MemStore copy = new MemStore();
             copy.nodes.putAll(nodes);
             return copy;
+        }
+    }
+
+    /** Counts reads; concurrent reads can be switched off. */
+    private static final class CountingStore implements NodeStore {
+        final MemStore inner;
+        final AtomicLong reads = new AtomicLong();
+        volatile boolean concurrentReads = true;
+
+        CountingStore(MemStore inner) {
+            this.inner = inner;
+        }
+
+        @Override
+        public byte[] get(byte[] hash) {
+            reads.incrementAndGet();
+            return inner.get(hash);
+        }
+
+        @Override
+        public void put(byte[] hash, byte[] nodeBytes) {
+            inner.put(hash, nodeBytes);
+        }
+
+        @Override
+        public void delete(byte[] hash) {
+            inner.delete(hash);
+        }
+
+        @Override
+        public boolean supportsConcurrentReads() {
+            return concurrentReads;
         }
     }
 
@@ -625,6 +747,11 @@ class MpfApplyBatchTest {
         public byte[] get(byte[] hash) {
             if (armed && poisoned.test(hash)) throw new IllegalStateException("injected read failure");
             return inner.get(hash);
+        }
+
+        @Override
+        public boolean supportsConcurrentReads() {
+            return true;
         }
 
         @Override
@@ -657,6 +784,11 @@ class MpfApplyBatchTest {
                 if (v != null) return v;
             }
             return committed.get(hash);
+        }
+
+        @Override
+        public boolean supportsConcurrentReads() {
+            return true; // claims it, although staged nodes are visible to the owner thread only
         }
 
         @Override

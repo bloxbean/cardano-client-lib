@@ -55,4 +55,20 @@ public interface NodeStore {
      * @throws RuntimeException if storage operation fails
      */
     void delete(byte[] hash);
+
+    /**
+     * Whether {@link #get(byte[])} may be called from several threads at once, while the store receives no writes,
+     * and returns on every thread what it returns on the calling thread.
+     *
+     * <p>Callers that read in parallel (for example a trie batch update) ask this on the calling thread, just before
+     * reading, and read from the calling thread only when it returns {@code false}. A store whose reads depend on the
+     * calling thread, such as one with a thread-bound write session open, returns {@code false} while that session
+     * is open.</p>
+     *
+     * @return {@code true} when concurrent reads from other threads are safe right now; {@code false} by default
+     * @since 0.8.0
+     */
+    default boolean supportsConcurrentReads() {
+        return false;
+    }
 }
