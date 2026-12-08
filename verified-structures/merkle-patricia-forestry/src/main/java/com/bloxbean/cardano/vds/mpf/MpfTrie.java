@@ -1168,8 +1168,11 @@ public final class MpfTrie {
             }
 
             private void runClaimed(boolean helper) {
-                int slot;
-                while ((!helper || store.supportsConcurrentReads()) && (slot = claim()) >= 0) {
+                while (true) {
+                    // A helper asks the store only while tasks remain, so a late helper never touches it.
+                    if (helper && (exhausted() || !store.supportsConcurrentReads())) return;
+                    int slot = claim();
+                    if (slot < 0) return;
                     SubtreeResult result = null;
                     Throwable error = null;
                     try {
@@ -1197,6 +1200,10 @@ public final class MpfTrie {
                     }
                 }
                 if (interrupted) Thread.currentThread().interrupt();
+            }
+
+            private synchronized boolean exhausted() {
+                return closed || next == slots.length;
             }
 
             private synchronized int claim() {

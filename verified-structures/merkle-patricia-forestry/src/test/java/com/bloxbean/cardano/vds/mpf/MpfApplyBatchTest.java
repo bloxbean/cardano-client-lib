@@ -6,8 +6,10 @@ import com.bloxbean.cardano.vds.core.hash.Blake2b256;
 import com.bloxbean.cardano.vds.mpf.MpfTrie.Mutation;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
+import java.lang.management.ManagementFactory;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -383,6 +385,8 @@ class MpfApplyBatchTest {
             System.gc();
             Thread.sleep(10);
         }
+        Assumptions.assumeFalse(storeRef.get() != null && ManagementFactory.getRuntimeMXBean()
+                .getInputArguments().contains("-XX:+DisableExplicitGC"), "explicit GC is disabled");
         assertNull(storeRef.get(), "the batch's store is collectable while helpers are still queued");
         queued.forEach(Runnable::run);
     }
