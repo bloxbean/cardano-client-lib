@@ -13,13 +13,20 @@ import com.bloxbean.cardano.vds.mpf.commitment.MpfCommitmentScheme;
 import com.bloxbean.cardano.vds.mpf.proof.ProofFormatter;
 import com.bloxbean.cardano.vds.mpf.proof.ProofSerializer;
 import com.bloxbean.cardano.vds.mpf.proof.TraversalProof;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.IntFunction;
 
 /**
  * Merkle Patricia Forestry Trie - the primary API for Cardano developers.
@@ -76,6 +83,12 @@ import java.util.Optional;
  */
 public final class MpfTrie {
     /**
+     * System property that sets the default of {@link #setParallelBatch(boolean)} for new tries: {@code true}
+     * enables the subtree batch update in {@link #applyBatch(List, Executor)}. Default {@code false}.
+     */
+    public static final String PARALLEL_BATCH_PROPERTY = "com.bloxbean.cardano.vds.mpf.parallelBatch";
+
+    /**
      * The underlying trie implementation.
      */
     private final Impl impl;
@@ -84,6 +97,11 @@ public final class MpfTrie {
      * The hash function used to hash keys before storage.
      */
     private final HashFunction hashFn;
+
+    /**
+     * Whether {@link #applyBatch} updates the root's subtrees as separate tasks.
+     */
+    private boolean parallelBatch = Boolean.getBoolean(PARALLEL_BATCH_PROPERTY);
 
 
     /**
@@ -313,6 +331,119 @@ public final class MpfTrie {
      */
     public void delete(byte[] key) {
         impl.delete(hashFn.digest(key));
+    }
+
+    /**
+     * Applies a batch of puts and deletes, in list order.
+     *
+     * <p>Equivalent to {@link #applyBatch(List, Executor)} with a same-thread executor.</p>
+     *
+     * @param mutations the puts and deletes to apply
+     * @throws NullPointerException if {@code mutations} or one of its elements is null
+     * @since 0.8.0
+     */
+    public void applyBatch(List<Mutation> mutations) {
+        applyBatch(mutations, Runnable::run);
+    }
+
+    /**
+     * Applies a batch of puts and deletes, in list order.
+     *
+     * <p>The resulting root is the root obtained by calling {@link #put(byte[], byte[])} and
+     * {@link #delete(byte[])} for each mutation in order; it depends only on the final key/value set. When a key
+     * appears several times, its last mutation wins.</p>
+     *
+     * <p>With {@link #setParallelBatch(boolean) parallel batch} off (the default), this runs exactly that per-key
+     * loop on the calling thread and does not use {@code executor}.</p>
+     *
+     * <p>With it on, each key is hashed once and the mutations are grouped by the first nibble of the hashed key.
+     * When the current root is a branch, the subtree under each touched child is updated serially by one task, and
+     * the root branch is then rebuilt once on the calling thread. The calling thread runs tasks itself and submits
+     * at most one fewer helper runnables to {@code executor}; helpers and the calling thread take tasks from a
+     * shared queue. The batch therefore completes with any executor whose {@code execute} runs the runnable inline,
+     * queues it, or rejects it, without waiting for a worker to become free: a busy pool, or one whose only thread
+     * is the caller's, leaves every task to the calling thread. A rejected submission leaves its share of the work
+     * to the calling thread. A queued helper holds the batch weakly and returns at once if it starts after the batch
+     * has finished. A same-thread executor (for example {@code Runnable::run}) runs the same algorithm without
+     * parallelism.</p>
+     *
+     * <p>Each task writes to its own buffer. After all tasks succeed, the buffered nodes reachable from the new
+     * subtree roots are written to the node store on the calling thread, child by child in nibble order, followed by
+     * the new root. These writes depend only on the trie and the batch, not on the executor or thread timing, and
+     * leave out the intermediate nodes that the per-key loop also stores when a later mutation replaces them. The
+     * per-key loop runs instead (and writes what it writes) when the root is not a branch (empty trie, single leaf
+     * or extension), when the update leaves the root with fewer than two children, or when a task does not find a
+     * node in the store. The root, the values and the proofs are the same either way, and so are the entries, with
+     * one exception. A leaf's commitment covers its path suffix and value but not the original key, so leaves with
+     * different original keys can share a hash: a leaf written without its key (by an earlier version) and the same
+     * leaf written with it, or, with a custom hash function, two keys whose paths differ only in the first nibble
+     * and that hold the same value. For such leaves {@link #getAllEntries()} reports the original key of the
+     * encoding the store holds for that hash, which can differ between the two paths.</p>
+     *
+     * <p>Tasks read the store from helper threads only when {@link NodeStore#supportsConcurrentReads()} returns
+     * {@code true} on the calling thread; otherwise every task runs on the calling thread, with the same writes. A
+     * helper checks it again on its own thread before each task and leaves the remaining tasks to the calling
+     * thread when it returns {@code false} or throws a {@link RuntimeException} there; any other throwable from
+     * that check stops the batch and is thrown to the caller before anything is written. A store with a
+     * thread-bound session open (for example {@code RocksDbNodeStore.withBatch}) reports {@code false}: inside a
+     * session the batch runs on the calling thread only, so call this method outside the session to read in
+     * parallel. Stores that do not override the method, including wrappers, run on the calling thread only. The
+     * hash function and commitment scheme must be thread-safe.</p>
+     *
+     * <p>Failures: if a task fails, nothing is written to the node store, the root is unchanged and the failure is
+     * thrown; the batch can be retried. If the store fails while the calling thread writes the buffered nodes, some
+     * of them may already be stored, as with the per-key loop; the root changes only after every write succeeded.
+     * When the per-key loop runs (flag off, or one of the cases above), each mutation updates the root as it is
+     * applied, so a failure leaves the earlier mutations applied, as with separate {@code put}/{@code delete}
+     * calls. If submitting to the executor throws anything but {@link RejectedExecutionException}, the tasks already
+     * started finish before it is rethrown. No task reads the store, and no helper calls
+     * {@link NodeStore#supportsConcurrentReads()}, after this method returns or throws.</p>
+     *
+     * @param mutations the puts and deletes to apply
+     * @param executor  runs helper tasks in parallel mode
+     * @throws NullPointerException if {@code mutations}, one of its elements, or {@code executor} is null
+     * @since 0.8.0
+     */
+    public void applyBatch(List<Mutation> mutations, Executor executor) {
+        Objects.requireNonNull(mutations, "mutations");
+        Objects.requireNonNull(executor, "executor");
+        for (Mutation m : mutations) {
+            Objects.requireNonNull(m, "mutation");
+        }
+        if (!parallelBatch) {
+            for (Mutation m : mutations) {
+                if (m.isDelete()) {
+                    delete(m.key);
+                } else {
+                    put(m.key, m.value);
+                }
+            }
+            return;
+        }
+        impl.applyBatch(mutations, executor);
+    }
+
+    /**
+     * Enables or disables the subtree batch update of {@link #applyBatch(List, Executor)}.
+     *
+     * <p>The default comes from the system property {@value #PARALLEL_BATCH_PROPERTY} and is {@code false} when it
+     * is not set. Both settings produce the same root.</p>
+     *
+     * @param enabled {@code true} to update the root's subtrees as separate tasks
+     * @since 0.8.0
+     */
+    public void setParallelBatch(boolean enabled) {
+        this.parallelBatch = enabled;
+    }
+
+    /**
+     * Returns whether {@link #applyBatch(List, Executor)} updates the root's subtrees as separate tasks.
+     *
+     * @return {@code true} when parallel batch is enabled
+     * @since 0.8.0
+     */
+    public boolean isParallelBatch() {
+        return parallelBatch;
     }
 
     /**
@@ -707,6 +838,64 @@ public final class MpfTrie {
     }
 
     /**
+     * A put or a delete for {@link #applyBatch(List, Executor)}.
+     *
+     * <p>Holds the original (unhashed) key; the arrays are not copied, so do not modify them while
+     * {@link #applyBatch(List, Executor)} runs (in parallel mode, helper threads read them).</p>
+     *
+     * @since 0.8.0
+     */
+    public static final class Mutation {
+        private final byte[] key;
+        private final byte[] value;
+
+        private Mutation(byte[] key, byte[] value) {
+            this.key = Objects.requireNonNull(key, "key");
+            this.value = value;
+        }
+
+        /**
+         * A put of {@code value} under {@code key}.
+         *
+         * @param key   the original key (hashed by the trie)
+         * @param value the value, not null (use {@link #delete(byte[])} to remove a key)
+         * @return the mutation
+         * @throws NullPointerException     if key is null
+         * @throws IllegalArgumentException if value is null
+         */
+        public static Mutation put(byte[] key, byte[] value) {
+            if (value == null) throw new IllegalArgumentException("value cannot be null; use delete");
+            return new Mutation(key, value);
+        }
+
+        /**
+         * A delete of {@code key}; deleting an absent key has no effect.
+         *
+         * @param key the original key (hashed by the trie)
+         * @return the mutation
+         * @throws NullPointerException if key is null
+         */
+        public static Mutation delete(byte[] key) {
+            return new Mutation(key, null);
+        }
+
+        /** @return the original key */
+        public byte[] getKey() {
+            return key;
+        }
+
+        /** @return the value of a put, or {@code null} for a delete */
+        public byte[] getValue() {
+            return value;
+        }
+
+        /** @return {@code true} for a delete */
+        public boolean isDelete() {
+            return value == null;
+        }
+    }
+
+    /**
      * Private implementation of the Merkle Patricia Trie data structure.
      *
      * <p>This class implements a hexary (16-way) Merkle Patricia Trie following the Ethereum
@@ -720,6 +909,8 @@ public final class MpfTrie {
      * </ul>
      */
     private static final class Impl {
+        private static final Logger log = LoggerFactory.getLogger(MpfTrie.class);
+
         private final HashFunction hashFn;
         private final NodePersistence persistence;
         private final CommitmentScheme commitments;
@@ -790,6 +981,332 @@ public final class MpfTrie {
             NodeHash result = putAtNew(this.root, nibblePath, 0, value, key);
             this.root = result != null ? result.toBytes() : null;
             this.emptyRootAlias = null;
+        }
+
+        /**
+         * Batch update with subtree tasks; see {@link MpfTrie#applyBatch(List, Executor)}. Each key is hashed once.
+         */
+        void applyBatch(List<Mutation> batch, Executor executor) {
+            Mutation[] mutations = batch.toArray(new Mutation[0]);
+            int n = mutations.length;
+            if (n == 0) return;
+            byte[][] paths = new byte[n][];
+            for (int i = 0; i < n; i++) {
+                paths[i] = hashFn.digest(mutations[i].key).clone();
+            }
+            if (!applyBySubtree(mutations, paths, executor)) {
+                for (int i = 0; i < n; i++) {
+                    Mutation m = mutations[i];
+                    if (m.isDelete()) {
+                        delete(paths[i]);
+                    } else {
+                        put(paths[i], m.value, m.key);
+                    }
+                }
+            }
+        }
+
+        /**
+         * Updates each touched child subtree of a root branch as one task, then rebuilds the root.
+         *
+         * @return {@code false} (with nothing written) when the per-key loop must run instead
+         */
+        private boolean applyBySubtree(Mutation[] mutations, byte[][] paths, Executor executor) {
+            if (this.root == null) return false;
+            Node rootNode = persistence.load(NodeHash.of(this.root));
+            if (!(rootNode instanceof BranchNode)) return false;
+            BranchNode rootBranch = (BranchNode) rootNode;
+            if (rootBranch.getValue() != null) return false;
+
+            int n = paths.length;
+            int[][] nibbles = new int[n][];
+            int[] counts = new int[16];
+            for (int i = 0; i < n; i++) {
+                nibbles[i] = Nibbles.toNibbles(paths[i]);
+                if (nibbles[i].length == 0) return false;
+                counts[nibbles[i][0]]++;
+            }
+            int[][] partitions = new int[16][];
+            for (int c = 0; c < 16; c++) {
+                partitions[c] = new int[counts[c]];
+            }
+            int[] fill = new int[16];
+            for (int i = 0; i < n; i++) {
+                int c = nibbles[i][0];
+                partitions[c][fill[c]++] = i;
+            }
+
+            byte[][] children = rootBranch.getChildren();
+            NodeStore store = persistence.getUnderlyingStore();
+            int taskCount = 0;
+            for (int c = 0; c < 16; c++) {
+                if (partitions[c].length > 0) taskCount++;
+            }
+            int[] slots = new int[taskCount];
+            for (int c = 0, t = 0; c < 16; c++) {
+                if (partitions[c].length > 0) slots[t++] = c;
+            }
+            byte[][] baseChildren = children.clone();
+            SubtreeTasks tasks = new SubtreeTasks(slots, store,
+                    c -> updateSubtree(store, baseChildren[c], partitions[c], mutations, nibbles));
+
+            // Helpers claim tasks from the executor; the calling thread claims tasks too, so the batch completes
+            // even when the executor runs nothing (busy pool, or the caller holds its only thread). Stores that
+            // do not declare concurrent reads are read from the calling thread only. A queued helper holds the
+            // tasks weakly, so a finished batch is not kept alive by helpers that have not started.
+            boolean useHelpers = taskCount > 1 && store.supportsConcurrentReads();
+            Throwable submitFailure = null;
+            try {
+                if (useHelpers) {
+                    WeakReference<SubtreeTasks> tasksRef = new WeakReference<>(tasks);
+                    for (int h = 0; h < taskCount - 1 && !tasks.exhausted(); h++) {
+                        executor.execute(new SubtreeHelper(tasksRef));
+                    }
+                }
+            } catch (RejectedExecutionException e) {
+                // Fewer helpers: the calling thread runs the remaining tasks.
+            } catch (Throwable t) {
+                submitFailure = t;
+                tasks.close();
+            }
+            try {
+                if (submitFailure == null) tasks.runClaimed();
+            } finally {
+                tasks.awaitClaimed();
+            }
+            if (submitFailure != null) throw rethrow(submitFailure);
+            if (tasks.checkFailure() != null) throw rethrow(tasks.checkFailure());
+
+            SubtreeResult[] results = tasks.results;
+            Throwable failure = null;
+            boolean missingNode = false;
+            for (int c = 0; c < 16; c++) {
+                Throwable error = tasks.errors[c];
+                if (error == null) continue;
+                if (isMissingNode(error)) {
+                    missingNode = true;
+                } else if (failure == null) {
+                    failure = error;
+                }
+            }
+            if (failure != null) throw rethrow(failure);
+            if (missingNode) {
+                log.debug("Batch update falls back to the per-key loop: a node was not found by a subtree task");
+                return false;
+            }
+
+            int remaining = 0;
+            for (int c = 0; c < 16; c++) {
+                if (results[c] != null) children[c] = results[c].hash;
+                if (children[c] != null) remaining++;
+            }
+            if (remaining < 2) return false;
+
+            for (int c = 0; c < 16; c++) {
+                if (results[c] == null) continue;
+                for (byte[][] write : results[c].writes) {
+                    store.put(write[0], write[1]);
+                }
+            }
+            NodeHash newRoot = persistence.persist(BranchNode.builder().children(children).build());
+            this.root = newRoot.toBytes();
+            this.emptyRootAlias = null;
+            return true;
+        }
+
+        /** Applies one partition's mutations, in order, to the subtree under a root child, starting at depth 1. */
+        private SubtreeResult updateSubtree(NodeStore store, byte[] childHash, int[] indexes,
+                                            Mutation[] mutations, int[][] nibbles) {
+            BufferedNodeStore buffer = new BufferedNodeStore(store);
+            NodePersistence taskPersistence = new NodePersistence(buffer, commitments, hashFn);
+            byte[] hash = childHash;
+            for (int i : indexes) {
+                Mutation m = mutations[i];
+                NodeHash result = m.isDelete()
+                        ? deleteAt(taskPersistence, hash, nibbles[i], 1)
+                        : putAt(taskPersistence, hash, nibbles[i], 1, m.value, m.key);
+                hash = result != null ? result.toBytes() : null;
+            }
+            return new SubtreeResult(hash, buffer.reachableWrites(hash));
+        }
+
+        private static RuntimeException rethrow(Throwable t) {
+            if (t instanceof RuntimeException) return (RuntimeException) t;
+            if (t instanceof Error) throw (Error) t;
+            return new CompletionException(t);
+        }
+
+        private static boolean isMissingNode(Throwable t) {
+            for (Throwable c = t; c != null; c = c.getCause()) {
+                if (c instanceof BufferedNodeStore.MissingNodeException) return true;
+                if (c.getCause() == c) break;
+            }
+            return false;
+        }
+
+        /**
+         * The subtree tasks of one batch, claimed in nibble order by the calling thread and by helper runnables.
+         * Results and errors are published under the monitor that counts finished tasks.
+         */
+        private static final class SubtreeTasks {
+            private final int[] slots;
+            private final NodeStore store;
+            private final IntFunction<SubtreeResult> work;
+            final SubtreeResult[] results = new SubtreeResult[16];
+            final Throwable[] errors = new Throwable[16];
+            private int next;
+            private int finished;
+            private int checking;
+            private Throwable checkFailure;
+            private boolean closed;
+
+            SubtreeTasks(int[] slots, NodeStore store, IntFunction<SubtreeResult> work) {
+                this.slots = slots;
+                this.store = store;
+                this.work = work;
+            }
+
+            /** Runs tasks until none is left to claim; a failed task stops further claims. */
+            void runClaimed() {
+                runClaimed(false);
+            }
+
+            /**
+             * Runs tasks on a helper thread: like {@link #runClaimed()}, but stops as soon as the store does not
+             * allow concurrent reads on this thread (checked before each claim, see {@link #claimAsHelper()}),
+             * leaving the rest to the caller.
+             */
+            void runClaimedAsHelper() {
+                runClaimed(true);
+            }
+
+            private void runClaimed(boolean helper) {
+                while (true) {
+                    int slot = helper ? claimAsHelper() : claim();
+                    if (slot < 0) return;
+                    SubtreeResult result = null;
+                    Throwable error = null;
+                    try {
+                        result = work.apply(slot);
+                    } catch (Throwable t) {
+                        error = t;
+                    }
+                    finish(slot, result, error);
+                }
+            }
+
+            /**
+             * Asks the store, on this helper thread, whether it may read it, and claims a task if so. A helper asks
+             * only while tasks remain, so a late helper never touches the store, and the question counts as in
+             * flight until it is answered, so {@link #awaitClaimed()} waits for it. A check that throws a
+             * {@link RuntimeException} leaves the remaining tasks to the calling thread; any other throwable is
+             * recorded for the calling thread to rethrow, and stops further claims.
+             */
+            private int claimAsHelper() {
+                if (!enterCheck()) return -1;
+                boolean allowed = false;
+                Throwable failure = null;
+                try {
+                    allowed = store.supportsConcurrentReads();
+                } catch (RuntimeException e) {
+                    log.debug("Batch helper leaves its tasks to the calling thread: the store check failed", e);
+                } catch (Throwable t) {
+                    failure = t;
+                }
+                return leaveCheck(allowed, failure);
+            }
+
+            /** A throwable from a helper's store check, other than a {@link RuntimeException}, or {@code null}. */
+            synchronized Throwable checkFailure() {
+                return checkFailure;
+            }
+
+            /** No further claims; tasks already claimed still run to the end. */
+            synchronized void close() {
+                closed = true;
+            }
+
+            /**
+             * Waits until every claimed task has finished and no helper is still asking the store. The interrupt
+             * status is restored once the wait is over: restoring it inside the loop would make {@code wait()}
+             * throw again at once.
+             */
+            @SuppressWarnings("java:S2142")
+            synchronized void awaitClaimed() {
+                boolean interrupted = false;
+                while (finished < next || checking > 0) {
+                    try {
+                        wait();
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+
+            private synchronized boolean exhausted() {
+                return closed || next == slots.length;
+            }
+
+            private synchronized int claim() {
+                if (closed || next == slots.length) return -1;
+                return slots[next++];
+            }
+
+            private synchronized boolean enterCheck() {
+                if (exhausted()) return false;
+                checking++;
+                return true;
+            }
+
+            /**
+             * Ends a helper's store check and, when it allowed reads, claims a task in the same step. A failed check
+             * is recorded and closes the batch.
+             */
+            private synchronized int leaveCheck(boolean allowed, Throwable failure) {
+                checking--;
+                if (failure != null) {
+                    if (checkFailure == null) checkFailure = failure;
+                    closed = true;
+                }
+                int slot = allowed && failure == null ? claim() : -1;
+                if (checking == 0) notifyAll();
+                return slot;
+            }
+
+            private synchronized void finish(int slot, SubtreeResult result, Throwable error) {
+                results[slot] = result;
+                errors[slot] = error;
+                if (error != null) closed = true;
+                finished++;
+                notifyAll();
+            }
+        }
+
+        /** A helper runnable: claims tasks of a batch that is still referenced, from an executor thread. */
+        private static final class SubtreeHelper implements Runnable {
+            private final WeakReference<SubtreeTasks> tasks;
+
+            SubtreeHelper(WeakReference<SubtreeTasks> tasks) {
+                this.tasks = tasks;
+            }
+
+            @Override
+            public void run() {
+                SubtreeTasks current = tasks.get();
+                if (current != null) current.runClaimedAsHelper();
+            }
+        }
+
+        /** New subtree root (null when the subtree became empty) and the nodes to write for it. */
+        private static final class SubtreeResult {
+            final byte[] hash;
+            final List<byte[][]> writes;
+
+            SubtreeResult(byte[] hash, List<byte[][]> writes) {
+                this.hash = hash;
+                this.writes = writes;
+            }
         }
 
         /**
@@ -1095,6 +1612,11 @@ public final class MpfTrie {
          * Visitor-based implementation for inserting values using immutable nodes.
          */
         private NodeHash putAtNew(byte[] nodeHash, int[] keyNibbles, int position, byte[] value, byte[] key) {
+            return putAt(persistence, nodeHash, keyNibbles, position, value, key);
+        }
+
+        private static NodeHash putAt(NodePersistence persistence, byte[] nodeHash, int[] keyNibbles, int position,
+                                      byte[] value, byte[] key) {
             if (nodeHash == null) {
                 int[] remainingNibbles = NibbleArrays.slice(keyNibbles, position, keyNibbles.length);
                 byte[] hp = Nibbles.packHP(true, remainingNibbles);
@@ -1135,6 +1657,11 @@ public final class MpfTrie {
          * Visitor-based implementation for deleting values using immutable nodes.
          */
         private NodeHash deleteAtNew(byte[] nodeHash, int[] keyNibbles, int position) {
+            return deleteAt(persistence, nodeHash, keyNibbles, position);
+        }
+
+        private static NodeHash deleteAt(NodePersistence persistence, byte[] nodeHash, int[] keyNibbles,
+                                         int position) {
             if (nodeHash == null) {
                 return null;
             }
