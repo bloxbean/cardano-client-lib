@@ -581,6 +581,25 @@ class MpfApplyBatchTest {
     }
 
     @Test
+    void helperCheckErrorIsThrownToTheCallerBeforeAnythingIsWritten() {
+        Scenario s = Scenario.random(99, 2000, 3000);
+        CountDownLatch helperAsked = new CountDownLatch(1);
+        FailingCheckStore store = new FailingCheckStore(s.base.copy(), Thread.currentThread(), helperAsked);
+        MpfTrie trie = new MpfTrie(store, s.baseRoot);
+        trie.setParallelBatch(true);
+
+        AssertionError e = assertThrows(AssertionError.class, () -> trie.applyBatch(s.batch, pool4));
+        assertEquals("helper check failed", e.getMessage());
+        assertEquals(0, helperAsked.getCount(), "a helper asked the store");
+        assertArrayEquals(s.baseRoot, trie.getRootHash(), "root unchanged");
+        assertTrue(store.inner.writes.isEmpty(), "nothing written");
+
+        store.failHelpers = false;
+        trie.applyBatch(s.batch, pool4);
+        assertArrayEquals(runPerKey(s).root, trie.getRootHash(), "retry succeeds");
+    }
+
+    @Test
     void bufferedWritesKeepTheirOwnKeyCopy() {
         BufferedNodeStore buffer = new BufferedNodeStore(new MemStore());
         byte[] hash = new byte[32];
@@ -980,6 +999,53 @@ class MpfApplyBatchTest {
                 Thread.currentThread().interrupt();
                 throw new AssertionError(e);
             }
+        }
+    }
+
+    /**
+     * Allows concurrent reads on the calling thread; a helper's check throws {@link AssertionError} while
+     * {@code failHelpers} is set. Once the calling thread has asked, its reads wait until a helper has asked.
+     */
+    private static final class FailingCheckStore implements NodeStore {
+        final MemStore inner;
+        private final Thread caller;
+        private final CountDownLatch helperAsked;
+        private volatile boolean callerAsked;
+        volatile boolean failHelpers = true;
+
+        FailingCheckStore(MemStore inner, Thread caller, CountDownLatch helperAsked) {
+            this.inner = inner;
+            this.caller = caller;
+            this.helperAsked = helperAsked;
+        }
+
+        @Override
+        public byte[] get(byte[] hash) {
+            if (failHelpers && callerAsked && Thread.currentThread() == caller) {
+                GatedCheckStore.await(helperAsked);
+            }
+            return inner.get(hash);
+        }
+
+        @Override
+        public void put(byte[] hash, byte[] nodeBytes) {
+            inner.put(hash, nodeBytes);
+        }
+
+        @Override
+        public void delete(byte[] hash) {
+            inner.delete(hash);
+        }
+
+        @Override
+        public boolean supportsConcurrentReads() {
+            if (Thread.currentThread() == caller) {
+                callerAsked = true;
+                return true;
+            }
+            if (!failHelpers) return true;
+            helperAsked.countDown();
+            throw new AssertionError("helper check failed");
         }
     }
 

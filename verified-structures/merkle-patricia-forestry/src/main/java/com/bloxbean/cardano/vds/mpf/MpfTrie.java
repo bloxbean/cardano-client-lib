@@ -373,19 +373,22 @@ public final class MpfTrie {
      * leave out the intermediate nodes that the per-key loop also stores when a later mutation replaces them. The
      * per-key loop runs instead (and writes what it writes) when the root is not a branch (empty trie, single leaf
      * or extension), when the update leaves the root with fewer than two children, or when a task does not find a
-     * node in the store. The root, the values and the proofs are the same either way, and so are the entries on a
-     * store where a later write of a node hash replaces the stored bytes. Leaf encodings without the original key
-     * (written by earlier versions) have the same hash as encodings with it; on a store that keeps the first bytes
-     * written for a hash, {@link #getAllEntries()} may then report a different original key for such a leaf.</p>
+     * node in the store. The root, the values and the proofs are the same either way, and so are the entries, with
+     * one exception. A leaf's commitment covers its path suffix and value but not the original key, so leaves with
+     * different original keys can share a hash: a leaf written without its key (by an earlier version) and the same
+     * leaf written with it, or, with a custom hash function, two keys whose paths differ only in the first nibble
+     * and that hold the same value. For such leaves {@link #getAllEntries()} reports the original key of the
+     * encoding the store holds for that hash, which can differ between the two paths.</p>
      *
      * <p>Tasks read the store from helper threads only when {@link NodeStore#supportsConcurrentReads()} returns
      * {@code true} on the calling thread; otherwise every task runs on the calling thread, with the same writes. A
      * helper checks it again on its own thread before each task and leaves the remaining tasks to the calling
-     * thread when it returns {@code false} or throws there. A store with a thread-bound session open (for example
-     * {@code RocksDbNodeStore.withBatch}) reports {@code false}: inside a session the batch runs on the calling
-     * thread only, so call this method outside the session to read in parallel. Stores that do not override the
-     * method, including wrappers, run on the calling thread only. The hash function and commitment scheme must be
-     * thread-safe.</p>
+     * thread when it returns {@code false} or throws a {@link RuntimeException} there; any other throwable from
+     * that check stops the batch and is thrown to the caller before anything is written. A store with a
+     * thread-bound session open (for example {@code RocksDbNodeStore.withBatch}) reports {@code false}: inside a
+     * session the batch runs on the calling thread only, so call this method outside the session to read in
+     * parallel. Stores that do not override the method, including wrappers, run on the calling thread only. The
+     * hash function and commitment scheme must be thread-safe.</p>
      *
      * <p>Failures: if a task fails, nothing is written to the node store, the root is unchanged and the failure is
      * thrown; the batch can be retried. If the store fails while the calling thread writes the buffered nodes, some
@@ -1072,6 +1075,7 @@ public final class MpfTrie {
                 tasks.awaitClaimed();
             }
             if (submitFailure != null) throw rethrow(submitFailure);
+            if (tasks.checkFailure() != null) throw rethrow(tasks.checkFailure());
 
             SubtreeResult[] results = tasks.results;
             Throwable failure = null;
@@ -1153,6 +1157,7 @@ public final class MpfTrie {
             private int next;
             private int finished;
             private int checking;
+            private Throwable checkFailure;
             private boolean closed;
 
             SubtreeTasks(int[] slots, NodeStore store, IntFunction<SubtreeResult> work) {
@@ -1193,21 +1198,27 @@ public final class MpfTrie {
             /**
              * Asks the store, on this helper thread, whether it may read it, and claims a task if so. A helper asks
              * only while tasks remain, so a late helper never touches the store, and the question counts as in
-             * flight until it is answered, so {@link #awaitClaimed()} waits for it. A check that throws leaves the
-             * remaining tasks to the calling thread.
+             * flight until it is answered, so {@link #awaitClaimed()} waits for it. A check that throws a
+             * {@link RuntimeException} leaves the remaining tasks to the calling thread; any other throwable is
+             * recorded for the calling thread to rethrow, and stops further claims.
              */
             private int claimAsHelper() {
                 if (!enterCheck()) return -1;
                 boolean allowed = false;
-                int slot;
+                Throwable failure = null;
                 try {
                     allowed = store.supportsConcurrentReads();
                 } catch (RuntimeException e) {
                     log.debug("Batch helper leaves its tasks to the calling thread: the store check failed", e);
-                } finally {
-                    slot = leaveCheck(allowed);
+                } catch (Throwable t) {
+                    failure = t;
                 }
-                return slot;
+                return leaveCheck(allowed, failure);
+            }
+
+            /** A throwable from a helper's store check, other than a {@link RuntimeException}, or {@code null}. */
+            synchronized Throwable checkFailure() {
+                return checkFailure;
             }
 
             /** No further claims; tasks already claimed still run to the end. */
@@ -1248,10 +1259,17 @@ public final class MpfTrie {
                 return true;
             }
 
-            /** Ends a helper's store check and, when it allowed reads, claims a task in the same step. */
-            private synchronized int leaveCheck(boolean allowed) {
+            /**
+             * Ends a helper's store check and, when it allowed reads, claims a task in the same step. A failed check
+             * is recorded and closes the batch.
+             */
+            private synchronized int leaveCheck(boolean allowed, Throwable failure) {
                 checking--;
-                int slot = allowed ? claim() : -1;
+                if (failure != null) {
+                    if (checkFailure == null) checkFailure = failure;
+                    closed = true;
+                }
+                int slot = allowed && failure == null ? claim() : -1;
                 if (checking == 0) notifyAll();
                 return slot;
             }

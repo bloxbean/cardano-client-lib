@@ -164,10 +164,12 @@ executor. With it on:
   also stores when a later mutation replaces them;
 - the per-key loop runs instead, and writes what it writes, when the root is empty, a leaf or an extension, when
   fewer than two root children remain after the update (untouched children included), or when a task does not find
-  a node in the store. The root, the values and the proofs are the same either way, and so are the entries on a
-  store where a later write of a node hash replaces the stored bytes. A leaf written without its original key (by an
-  earlier version) has the same hash as one written with it; on a store that keeps the first bytes written for a hash,
-  `getAllEntries()` may then report a different original key for such a leaf.
+  a node in the store. The root, the values and the proofs are the same either way, and so are the entries, with one
+  exception. A leaf's commitment covers its path suffix and value but not the original key, so leaves with different
+  original keys can share a hash: a leaf written without its key (by an earlier version) and the same leaf written
+  with it, or, with a custom hash function, two keys whose paths differ only in the first nibble and that hold the
+  same value. For such leaves `getAllEntries()` reports the original key of the encoding the store holds for that
+  hash, which can differ between the two paths.
 
 The default for new tries can also be set with the system property
 `-Dcom.bloxbean.cardano.vds.mpf.parallelBatch=true`.
@@ -175,8 +177,9 @@ The default for new tries can also be set with the system property
 **Stores.** Helper threads read the store only when `NodeStore.supportsConcurrentReads()` returns `true` on the
 calling thread (the default is `false`); otherwise every task runs on the calling thread, with the same writes. A
 helper also checks it on its own thread before each task, and leaves the rest to the calling thread when it is
-`false` there (for example when that thread has its own session open). Such a store must allow concurrent `get`
-calls while it receives no writes, and return the same result on every thread.
+`false` there (for example when that thread has its own session open) or when the check throws a `RuntimeException`;
+any other throwable from that check stops the batch and is thrown to the caller before anything is written. Such a
+store must allow concurrent `get` calls while it receives no writes, and return the same result on every thread.
 
 - `RocksDbNodeStore` reports `true` unless a `withBatch` session is open on the calling thread, because nodes staged
   in a session are visible to that thread only. To read in parallel, call `applyBatch` outside `withBatch` (for
