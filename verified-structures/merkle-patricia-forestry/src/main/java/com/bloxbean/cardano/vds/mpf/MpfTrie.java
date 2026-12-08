@@ -373,12 +373,15 @@ public final class MpfTrie {
      * leave out the intermediate nodes that the per-key loop also stores when a later mutation replaces them. The
      * per-key loop runs instead (and writes what it writes) when the root is not a branch (empty trie, single leaf
      * or extension), when the update leaves the root with fewer than two children, or when a task does not find a
-     * node in the store. The root and the entries are the same either way.</p>
+     * node in the store. The root, the values and the proofs are the same either way, and so are the entries on a
+     * store where a later write of a node hash replaces the stored bytes. Leaf encodings without the original key
+     * (written by earlier versions) have the same hash as encodings with it; on a store that keeps the first bytes
+     * written for a hash, {@link #getAllEntries()} may then report a different original key for such a leaf.</p>
      *
      * <p>Tasks read the store from helper threads only when {@link NodeStore#supportsConcurrentReads()} returns
      * {@code true} on the calling thread; otherwise every task runs on the calling thread, with the same writes. A
      * helper checks it again on its own thread before each task and leaves the remaining tasks to the calling
-     * thread when it returns {@code false} there. A store with a thread-bound session open (for example
+     * thread when it returns {@code false} or throws there. A store with a thread-bound session open (for example
      * {@code RocksDbNodeStore.withBatch}) reports {@code false}: inside a session the batch runs on the calling
      * thread only, so call this method outside the session to read in parallel. Stores that do not override the
      * method, including wrappers, run on the calling thread only. The hash function and commitment scheme must be
@@ -390,7 +393,8 @@ public final class MpfTrie {
      * When the per-key loop runs (flag off, or one of the cases above), each mutation updates the root as it is
      * applied, so a failure leaves the earlier mutations applied, as with separate {@code put}/{@code delete}
      * calls. If submitting to the executor throws anything but {@link RejectedExecutionException}, the tasks already
-     * started finish before it is rethrown. No task reads the store after this method returns or throws.</p>
+     * started finish before it is rethrown. No task reads the store, and no helper calls
+     * {@link NodeStore#supportsConcurrentReads()}, after this method returns or throws.</p>
      *
      * @param mutations the puts and deletes to apply
      * @param executor  runs helper tasks in parallel mode
@@ -833,7 +837,8 @@ public final class MpfTrie {
     /**
      * A put or a delete for {@link #applyBatch(List, Executor)}.
      *
-     * <p>Holds the original (unhashed) key; the arrays are not copied.</p>
+     * <p>Holds the original (unhashed) key; the arrays are not copied, so do not modify them while
+     * {@link #applyBatch(List, Executor)} runs (in parallel mode, helper threads read them).</p>
      *
      * @since 0.8.0
      */
@@ -1046,12 +1051,13 @@ public final class MpfTrie {
             // even when the executor runs nothing (busy pool, or the caller holds its only thread). Stores that
             // do not declare concurrent reads are read from the calling thread only. A queued helper holds the
             // tasks weakly, so a finished batch is not kept alive by helpers that have not started.
+            boolean useHelpers = taskCount > 1 && store.supportsConcurrentReads();
             Throwable submitFailure = null;
             try {
-                if (store.supportsConcurrentReads()) {
-                    Runnable helper = new SubtreeHelper(new WeakReference<>(tasks));
-                    for (int h = 0; h < taskCount - 1; h++) {
-                        executor.execute(helper);
+                if (useHelpers) {
+                    WeakReference<SubtreeTasks> tasksRef = new WeakReference<>(tasks);
+                    for (int h = 0; h < taskCount - 1 && !tasks.exhausted(); h++) {
+                        executor.execute(new SubtreeHelper(tasksRef));
                     }
                 }
             } catch (RejectedExecutionException e) {
@@ -1146,6 +1152,7 @@ public final class MpfTrie {
             final Throwable[] errors = new Throwable[16];
             private int next;
             private int finished;
+            private int checking;
             private boolean closed;
 
             SubtreeTasks(int[] slots, NodeStore store, IntFunction<SubtreeResult> work) {
@@ -1161,7 +1168,8 @@ public final class MpfTrie {
 
             /**
              * Runs tasks on a helper thread: like {@link #runClaimed()}, but stops as soon as the store does not
-             * allow concurrent reads on this thread (checked before each claim), leaving the rest to the caller.
+             * allow concurrent reads on this thread (checked before each claim, see {@link #claimAsHelper()}),
+             * leaving the rest to the caller.
              */
             void runClaimedAsHelper() {
                 runClaimed(true);
@@ -1169,9 +1177,7 @@ public final class MpfTrie {
 
             private void runClaimed(boolean helper) {
                 while (true) {
-                    // A helper asks the store only while tasks remain, so a late helper never touches it.
-                    if (helper && (exhausted() || !store.supportsConcurrentReads())) return;
-                    int slot = claim();
+                    int slot = helper ? claimAsHelper() : claim();
                     if (slot < 0) return;
                     SubtreeResult result = null;
                     Throwable error = null;
@@ -1184,15 +1190,40 @@ public final class MpfTrie {
                 }
             }
 
+            /**
+             * Asks the store, on this helper thread, whether it may read it, and claims a task if so. A helper asks
+             * only while tasks remain, so a late helper never touches the store, and the question counts as in
+             * flight until it is answered, so {@link #awaitClaimed()} waits for it. A check that throws leaves the
+             * remaining tasks to the calling thread.
+             */
+            private int claimAsHelper() {
+                if (!enterCheck()) return -1;
+                boolean allowed = false;
+                int slot;
+                try {
+                    allowed = store.supportsConcurrentReads();
+                } catch (RuntimeException e) {
+                    log.debug("Batch helper leaves its tasks to the calling thread: the store check failed", e);
+                } finally {
+                    slot = leaveCheck(allowed);
+                }
+                return slot;
+            }
+
             /** No further claims; tasks already claimed still run to the end. */
             synchronized void close() {
                 closed = true;
             }
 
-            /** Waits until every claimed task has finished. */
+            /**
+             * Waits until every claimed task has finished and no helper is still asking the store. The interrupt
+             * status is restored once the wait is over: restoring it inside the loop would make {@code wait()}
+             * throw again at once.
+             */
+            @SuppressWarnings("java:S2142")
             synchronized void awaitClaimed() {
                 boolean interrupted = false;
-                while (finished < next) {
+                while (finished < next || checking > 0) {
                     try {
                         wait();
                     } catch (InterruptedException e) {
@@ -1209,6 +1240,20 @@ public final class MpfTrie {
             private synchronized int claim() {
                 if (closed || next == slots.length) return -1;
                 return slots[next++];
+            }
+
+            private synchronized boolean enterCheck() {
+                if (exhausted()) return false;
+                checking++;
+                return true;
+            }
+
+            /** Ends a helper's store check and, when it allowed reads, claims a task in the same step. */
+            private synchronized int leaveCheck(boolean allowed) {
+                checking--;
+                int slot = allowed ? claim() : -1;
+                if (checking == 0) notifyAll();
+                return slot;
             }
 
             private synchronized void finish(int slot, SubtreeResult result, Throwable error) {

@@ -24,9 +24,11 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -222,10 +224,63 @@ class MpfApplyBatchTest {
         assertParity(s, "duplicates");
     }
 
+    @Test
+    void emptyBatchKeepsTheRoot() {
+        Scenario s = Scenario.random(55, 300, 0);
+        s.batch = new ArrayList<>();
+        Outcome batch = run(s, pool4);
+        assertArrayEquals(s.baseRoot, batch.root);
+        assertTrue(batch.store.writes.isEmpty());
+
+        byte[] zeroRoot = new byte[32];
+        MpfTrie empty = new MpfTrie(new MemStore(), zeroRoot);
+        empty.setParallelBatch(true);
+        empty.applyBatch(List.of(), pool4);
+        assertArrayEquals(zeroRoot, empty.getRootHash(), "the all-zero root it was opened with");
+    }
+
+    @Test
+    void batchUnderOneRootChildRunsOnTheCallingThread() {
+        Scenario s = Scenario.random(56, 1000, 0);
+        s.batch = new ArrayList<>();
+        Random rnd = new Random(57);
+        for (byte[] k : keysWithFirstNibble(rnd, 9, 60)) s.batch.add(Mutation.put(k, randomValue(rnd)));
+        for (byte[] k : s.baseKeys) {
+            if (firstNibble(k) == 9) s.batch.add(Mutation.delete(k));
+        }
+        assertParity(s, "one partition");
+        assertSubtreeUpdate(s);
+
+        MemStore store = s.base.copy();
+        MpfTrie trie = new MpfTrie(store, s.baseRoot);
+        trie.setParallelBatch(true);
+        Executor failing = r -> {
+            throw new AssertionError("one task needs no helper");
+        };
+        trie.applyBatch(s.batch, failing);
+        assertArrayEquals(runPerKey(s).root, trie.getRootHash());
+    }
+
+    @Test
+    void nullArgumentsAreRejected() {
+        MpfTrie trie = new MpfTrie(new MemStore());
+        trie.setParallelBatch(true);
+        List<Mutation> withNull = new ArrayList<>();
+        withNull.add(Mutation.put("k".getBytes(), "v".getBytes()));
+        withNull.add(null);
+        assertThrows(NullPointerException.class, () -> trie.applyBatch(null, pool4));
+        assertThrows(NullPointerException.class, () -> trie.applyBatch(List.of(), null));
+        assertThrows(NullPointerException.class, () -> trie.applyBatch(withNull, pool4));
+        assertNull(trie.getRootHash(), "nothing applied");
+        assertThrows(NullPointerException.class, () -> Mutation.put(null, "v".getBytes()));
+        assertThrows(IllegalArgumentException.class, () -> Mutation.put("k".getBytes(), null));
+        assertThrows(NullPointerException.class, () -> Mutation.delete(null));
+    }
+
     // ------------------------------------------------------------------ determinism
 
     @Test
-    void writtenNodesDoNotDependOnPoolSize() throws Exception {
+    void writtenNodesDoNotDependOnPoolSize() {
         Scenario s = Scenario.random(61, 3000, 4000);
         Outcome reference = run(s, SAME_THREAD);
         for (int threads : new int[]{1, 2, 3, 4, 8, 16}) {
@@ -302,6 +357,51 @@ class MpfApplyBatchTest {
             trie.applyBatch(s.batch, executor);
             assertArrayEquals(runPerKey(s).root, trie.getRootHash(), "retry succeeds");
         }
+    }
+
+    @Test
+    void failingStoreWriteKeepsTheRootAndCanBeRetried() {
+        Scenario s = Scenario.random(82, 1000, 1500);
+        Outcome reference = run(s, SAME_THREAD);
+        MemStore inner = s.base.copy();
+        AtomicInteger puts = new AtomicInteger();
+        NodeStore store = new NodeStore() {
+            volatile boolean armed = true;
+
+            @Override
+            public byte[] get(byte[] hash) {
+                return inner.get(hash);
+            }
+
+            @Override
+            public void put(byte[] hash, byte[] nodeBytes) {
+                if (puts.incrementAndGet() == 10 && armed) {
+                    armed = false;
+                    throw new IllegalStateException("injected write failure");
+                }
+                inner.put(hash, nodeBytes);
+            }
+
+            @Override
+            public void delete(byte[] hash) {
+                inner.delete(hash);
+            }
+
+            @Override
+            public boolean supportsConcurrentReads() {
+                return true;
+            }
+        };
+        MpfTrie trie = new MpfTrie(store, s.baseRoot);
+        trie.setParallelBatch(true);
+
+        RuntimeException e = assertThrows(RuntimeException.class, () -> trie.applyBatch(s.batch, pool4));
+        assertTrue(hasCause(e, "injected write failure"), "cause surfaces: " + e);
+        assertEquals(9, inner.writes.size(), "writes before the failure stay stored");
+        assertArrayEquals(s.baseRoot, trie.getRootHash(), "root unchanged");
+
+        trie.applyBatch(s.batch, pool4);
+        assertArrayEquals(reference.root, trie.getRootHash(), "retry succeeds");
     }
 
     @Test
@@ -414,6 +514,70 @@ class MpfApplyBatchTest {
         trie.applyBatch(s.batch, failing);
         assertArrayEquals(reference.root, trie.getRootHash());
         assertWritesEqual(reference.store.writes, store.inner.writes, "caller-only");
+    }
+
+    @Test
+    void helperStillCheckingTheStoreIsAwaited() throws Exception {
+        Scenario s = Scenario.random(97, 2000, 3000);
+        Outcome reference = run(s, SAME_THREAD);
+        CountDownLatch helperChecking = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        try {
+            GatedCheckStore store = new GatedCheckStore(s.base.copy(), helperChecking, release);
+            MpfTrie trie = new MpfTrie(store, s.baseRoot);
+            trie.setParallelBatch(true);
+            Future<?> done = caller.submit(() -> {
+                store.caller = Thread.currentThread();
+                trie.applyBatch(s.batch, pool4);
+            });
+            assertTrue(helperChecking.await(30, TimeUnit.SECONDS), "a helper is asking the store");
+            Thread.sleep(300);
+            assertFalse(done.isDone(), "applyBatch waits for the helper's check");
+            release.countDown();
+            done.get(60, TimeUnit.SECONDS);
+            assertEquals(0, store.checking.get(), "no helper is inside the check after applyBatch returned");
+            assertArrayEquals(reference.root, trie.getRootHash());
+            assertWritesEqual(reference.store.writes, store.inner.writes, "awaited helper");
+        } finally {
+            release.countDown();
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void helperCheckThatThrowsLeavesTheTasksToTheCallingThread() {
+        Scenario s = Scenario.random(98, 2000, 3000);
+        Outcome reference = run(s, SAME_THREAD);
+        MemStore inner = s.base.copy();
+        Thread callerThread = Thread.currentThread();
+        NodeStore store = new NodeStore() {
+            @Override
+            public byte[] get(byte[] hash) {
+                return inner.get(hash);
+            }
+
+            @Override
+            public void put(byte[] hash, byte[] nodeBytes) {
+                inner.put(hash, nodeBytes);
+            }
+
+            @Override
+            public void delete(byte[] hash) {
+                inner.delete(hash);
+            }
+
+            @Override
+            public boolean supportsConcurrentReads() {
+                if (Thread.currentThread() != callerThread) throw new IllegalStateException("check failed");
+                return true;
+            }
+        };
+        MpfTrie trie = new MpfTrie(store, s.baseRoot);
+        trie.setParallelBatch(true);
+        trie.applyBatch(s.batch, pool4);
+        assertArrayEquals(reference.root, trie.getRootHash());
+        assertWritesEqual(reference.store.writes, inner.writes, "failed helper check");
     }
 
     @Test
@@ -756,6 +920,66 @@ class MpfApplyBatchTest {
         @Override
         public boolean supportsConcurrentReads() {
             return concurrentReads;
+        }
+    }
+
+    /**
+     * Allows concurrent reads. Once the calling thread has asked, its reads wait until a helper is inside the check,
+     * and helpers stay inside the check until released.
+     */
+    private static final class GatedCheckStore implements NodeStore {
+        final MemStore inner;
+        final AtomicInteger checking = new AtomicInteger();
+        private final CountDownLatch helperChecking;
+        private final CountDownLatch release;
+        volatile Thread caller;
+        private volatile boolean callerAsked;
+
+        GatedCheckStore(MemStore inner, CountDownLatch helperChecking, CountDownLatch release) {
+            this.inner = inner;
+            this.helperChecking = helperChecking;
+            this.release = release;
+        }
+
+        @Override
+        public byte[] get(byte[] hash) {
+            if (callerAsked && Thread.currentThread() == caller) await(helperChecking);
+            return inner.get(hash);
+        }
+
+        @Override
+        public void put(byte[] hash, byte[] nodeBytes) {
+            inner.put(hash, nodeBytes);
+        }
+
+        @Override
+        public void delete(byte[] hash) {
+            inner.delete(hash);
+        }
+
+        @Override
+        public boolean supportsConcurrentReads() {
+            if (Thread.currentThread() == caller) {
+                callerAsked = true;
+                return true;
+            }
+            checking.incrementAndGet();
+            try {
+                helperChecking.countDown();
+                await(release);
+                return true;
+            } finally {
+                checking.decrementAndGet();
+            }
+        }
+
+        private static void await(CountDownLatch latch) {
+            try {
+                if (!latch.await(30, TimeUnit.SECONDS)) throw new AssertionError("latch timed out");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
         }
     }
 

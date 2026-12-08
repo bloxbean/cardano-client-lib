@@ -253,7 +253,7 @@ class RdbmsNodeStoreTest {
     }
 
     @Test
-    void concurrentReadsAreOptInAndOffInsideATransaction() throws Exception {
+    void concurrentReadsAreOptInAndOffInsideATransaction() {
         assertFalse(store.supportsConcurrentReads(), "off by default");
         RdbmsNodeStore optIn = new RdbmsNodeStore(dbConfig, (byte) 0x00, true);
         assertTrue(optIn.supportsConcurrentReads());

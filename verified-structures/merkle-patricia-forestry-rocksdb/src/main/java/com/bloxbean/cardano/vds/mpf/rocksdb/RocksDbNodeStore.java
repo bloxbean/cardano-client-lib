@@ -272,10 +272,24 @@ public class RocksDbNodeStore implements NodeStore, AutoCloseable {
      *
      * <p>{@code true} unless a {@link #withBatch} session is open on the calling thread: inside a session, nodes
      * staged in the batch are visible to the calling thread only.</p>
+     *
+     * <p>A subclass returns {@code false} until it overrides this method, because it may change how {@link #get}
+     * reads. A subclass whose reads are safe from other threads can return {@code !isBatchSessionOpen()}, combined
+     * with its own conditions.</p>
      */
     @Override
     public boolean supportsConcurrentReads() {
-        return TL_BATCH.get() == null;
+        return getClass() == RocksDbNodeStore.class && !isBatchSessionOpen();
+    }
+
+    /**
+     * Whether a {@link #withBatch} session is open on the calling thread.
+     *
+     * @return {@code true} while the calling thread is inside a session
+     * @since 0.8.0
+     */
+    protected final boolean isBatchSessionOpen() {
+        return TL_BATCH.get() != null;
     }
 
     /**

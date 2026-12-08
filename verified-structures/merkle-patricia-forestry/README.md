@@ -164,7 +164,10 @@ executor. With it on:
   also stores when a later mutation replaces them;
 - the per-key loop runs instead, and writes what it writes, when the root is empty, a leaf or an extension, when
   fewer than two root children remain after the update (untouched children included), or when a task does not find
-  a node in the store. The root and the entries are the same either way.
+  a node in the store. The root, the values and the proofs are the same either way, and so are the entries on a
+  store where a later write of a node hash replaces the stored bytes. A leaf written without its original key (by an
+  earlier version) has the same hash as one written with it; on a store that keeps the first bytes written for a hash,
+  `getAllEntries()` may then report a different original key for such a leaf.
 
 The default for new tries can also be set with the system property
 `-Dcom.bloxbean.cardano.vds.mpf.parallelBatch=true`.
@@ -178,7 +181,8 @@ calls while it receives no writes, and return the same result on every thread.
 - `RocksDbNodeStore` reports `true` unless a `withBatch` session is open on the calling thread, because nodes staged
   in a session are visible to that thread only. To read in parallel, call `applyBatch` outside `withBatch` (for
   example with a write overlay over the store, committed afterwards). Inside any session the batch runs on the calling
-  thread only, and its writes go into the session as usual.
+  thread only, and its writes go into the session as usual. A subclass reports `false` until it overrides the method;
+  it can combine its own conditions with `!isBatchSessionOpen()`.
 - `RdbmsNodeStore` reports `false` unless it is created with concurrent reads enabled
   (`new RdbmsNodeStore(config, keyPrefix, true)`), and then only while no transaction is open on the calling thread.
   Each concurrent read borrows its own connection, so size the connection pool for the executor's threads; a pool of
@@ -195,8 +199,8 @@ The hash function and commitment scheme must be thread-safe (the built-in ones a
 be retried. If the store fails while the calling thread writes the buffered nodes, some of them may already be
 stored, as with the per-key loop; the root changes only after every write succeeded. When the per-key loop runs
 (flag off, or one of the cases above), each mutation updates the root as it is applied, so a failure leaves the
-earlier mutations applied, as with separate `put`/`delete` calls. No task reads the store after `applyBatch` returns
-or throws.
+earlier mutations applied, as with separate `put`/`delete` calls. No task reads the store, and no helper calls
+`supportsConcurrentReads()`, after `applyBatch` returns or throws.
 
 Benchmarks: `MpfApplyBatchBenchmark` (JMH, in-memory) and `MpfApplyBatchRocksDbBenchmark` in
 `merkle-patricia-forestry-rocksdb` (`MPF_BATCH_BENCH=true`).

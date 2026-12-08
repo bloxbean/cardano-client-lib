@@ -84,6 +84,23 @@ class MpfApplyBatchRocksDbTest {
     }
 
     @Test
+    void subclassesReadFromTheCallingThreadUntilTheyOptIn() throws Exception {
+        RocksDbNodeStore inherited = new RocksDbNodeStore(store.db(), store.nodesHandle()) {
+        };
+        assertFalse(inherited.supportsConcurrentReads());
+
+        RocksDbNodeStore optedIn = new RocksDbNodeStore(store.db(), store.nodesHandle()) {
+            @Override
+            public boolean supportsConcurrentReads() {
+                return !isBatchSessionOpen();
+            }
+        };
+        assertTrue(optedIn.supportsConcurrentReads());
+        session(optedIn, () -> assertFalse(optedIn.supportsConcurrentReads(), "thread-bound session open"));
+        assertTrue(optedIn.supportsConcurrentReads());
+    }
+
+    @Test
     void baseStagedInTheSameSessionMatchesPerKeyLoop() throws Exception {
         Random rnd = new Random(2);
         List<byte[]> baseKeys = new ArrayList<>();

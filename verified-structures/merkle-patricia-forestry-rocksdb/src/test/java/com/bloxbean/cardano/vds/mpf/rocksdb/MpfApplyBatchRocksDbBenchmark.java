@@ -129,6 +129,8 @@ class MpfApplyBatchRocksDbBenchmark {
             throw new UnsupportedOperationException();
         }
 
+        // Concurrent gets on the map are safe even when it already holds writes: applyBatch writes to the store
+        // only on the calling thread, after its tasks have finished.
         @Override
         public boolean supportsConcurrentReads() {
             return base.supportsConcurrentReads();
