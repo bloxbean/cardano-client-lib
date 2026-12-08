@@ -154,8 +154,10 @@ executor. With it on:
 - when the root is a branch, the subtree under each touched child is updated by one task, starting at depth 1, and
   the root branch is rebuilt once on the calling thread;
 - the calling thread runs tasks itself and submits at most one fewer helpers to the executor; all of them take tasks
-  from a shared queue. Any executor works, including a busy pool or a single-thread executor the caller runs on: in
-  the worst case the calling thread runs every task. A rejected submission leaves its share to the calling thread;
+  from a shared queue. The batch completes with any executor whose `execute` runs the runnable inline, queues it, or
+  rejects it, without waiting for a worker to become free: a busy pool, or a single-thread executor the caller runs
+  on, leaves every task to the calling thread. A rejected submission leaves its share to the calling thread, and a
+  queued helper that starts after the batch has finished returns at once;
 - each task writes to its own buffer. After all tasks succeed, the new nodes reachable from the updated subtrees are
   written to the store on the calling thread in nibble order, then the new root. These writes depend only on the trie
   and the batch, not on the executor or thread timing, and leave out the intermediate nodes that the per-key loop
@@ -168,17 +170,24 @@ The default for new tries can also be set with the system property
 `-Dcom.bloxbean.cardano.vds.mpf.parallelBatch=true`.
 
 **Stores.** Helper threads read the store only when `NodeStore.supportsConcurrentReads()` returns `true` on the
-calling thread (the default is `false`); otherwise every task runs on the calling thread, with the same writes. Such
-a store must allow concurrent `get` calls while it receives no writes, and return the same result on every thread.
+calling thread (the default is `false`); otherwise every task runs on the calling thread, with the same writes. A
+helper also checks it on its own thread before each task, and leaves the rest to the calling thread when it is
+`false` there (for example when that thread has its own session open). Such a store must allow concurrent `get`
+calls while it receives no writes, and return the same result on every thread.
 
 - `RocksDbNodeStore` reports `true` unless a `withBatch` session is open on the calling thread, because nodes staged
-  in the session are visible to that thread only. Inside a session the batch runs on the calling thread, and its
-  writes go into the session as usual. To read in parallel, apply one batch per session or commit the session between
-  batches.
-- `RdbmsNodeStore` reports `true` outside a transaction. Each concurrent read borrows its own connection, so size the
-  connection pool for the executor's threads; a pool of one connection is not suitable for parallel mode, as the reads
-  queue for that connection.
+  in a session are visible to that thread only. To read in parallel, call `applyBatch` outside `withBatch` (for
+  example with a write overlay over the store, committed afterwards). Inside any session the batch runs on the calling
+  thread only, and its writes go into the session as usual.
+- `RdbmsNodeStore` reports `false` unless it is created with concurrent reads enabled
+  (`new RdbmsNodeStore(config, keyPrefix, true)`), and then only while no transaction is open on the calling thread.
+  Each concurrent read borrows its own connection, so size the connection pool for the executor's threads; a pool of
+  one connection is not suitable. Data sources that route by thread-local context, or that join a transaction managed
+  outside the store, must stay caller-only (leave the option off).
 - A custom store, or a wrapper such as a write overlay, declares the capability itself.
+
+> **Note for existing `NodeStore` implementations:** custom stores and wrappers run `applyBatch` on the calling thread
+> only until they override `supportsConcurrentReads()`. A wrapper typically returns its underlying store's answer.
 
 The hash function and commitment scheme must be thread-safe (the built-in ones are).
 

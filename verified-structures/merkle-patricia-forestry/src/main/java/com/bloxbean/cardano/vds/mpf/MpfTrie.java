@@ -16,6 +16,7 @@ import com.bloxbean.cardano.vds.mpf.proof.TraversalProof;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -359,10 +360,12 @@ public final class MpfTrie {
      * When the current root is a branch, the subtree under each touched child is updated serially by one task, and
      * the root branch is then rebuilt once on the calling thread. The calling thread runs tasks itself and submits
      * at most one fewer helper runnables to {@code executor}; helpers and the calling thread take tasks from a
-     * shared queue. Any executor therefore works, including a busy one or one whose only thread is the caller's: in
-     * the worst case the calling thread runs every task. A rejected submission leaves its share of the work to the
-     * calling thread, and a helper that starts after the batch has finished returns at once. A same-thread executor
-     * (for example {@code Runnable::run}) runs the same algorithm without parallelism.</p>
+     * shared queue. The batch therefore completes with any executor whose {@code execute} runs the runnable inline,
+     * queues it, or rejects it, without waiting for a worker to become free: a busy pool, or one whose only thread
+     * is the caller's, leaves every task to the calling thread. A rejected submission leaves its share of the work
+     * to the calling thread. A queued helper holds the batch weakly and returns at once if it starts after the batch
+     * has finished. A same-thread executor (for example {@code Runnable::run}) runs the same algorithm without
+     * parallelism.</p>
      *
      * <p>Each task writes to its own buffer. After all tasks succeed, the buffered nodes reachable from the new
      * subtree roots are written to the node store on the calling thread, child by child in nibble order, followed by
@@ -374,9 +377,11 @@ public final class MpfTrie {
      *
      * <p>Tasks read the store from helper threads only when {@link NodeStore#supportsConcurrentReads()} returns
      * {@code true} on the calling thread; otherwise every task runs on the calling thread, with the same writes. A
-     * store with a thread-bound session open (for example {@code RocksDbNodeStore.withBatch}) reports
-     * {@code false}, so a batch inside a session runs on the calling thread; to read in parallel, apply one batch
-     * per session or commit the session between batches. The hash function and commitment scheme must be
+     * helper checks it again on its own thread before each task and leaves the remaining tasks to the calling
+     * thread when it returns {@code false} there. A store with a thread-bound session open (for example
+     * {@code RocksDbNodeStore.withBatch}) reports {@code false}: inside a session the batch runs on the calling
+     * thread only, so call this method outside the session to read in parallel. Stores that do not override the
+     * method, including wrappers, run on the calling thread only. The hash function and commitment scheme must be
      * thread-safe.</p>
      *
      * <p>Failures: if a task fails, nothing is written to the node store, the root is unchanged and the failure is
@@ -1034,17 +1039,19 @@ public final class MpfTrie {
                 if (partitions[c].length > 0) slots[t++] = c;
             }
             byte[][] baseChildren = children.clone();
-            SubtreeTasks tasks = new SubtreeTasks(slots,
+            SubtreeTasks tasks = new SubtreeTasks(slots, store,
                     c -> updateSubtree(store, baseChildren[c], partitions[c], mutations, nibbles));
 
             // Helpers claim tasks from the executor; the calling thread claims tasks too, so the batch completes
             // even when the executor runs nothing (busy pool, or the caller holds its only thread). Stores that
-            // do not declare concurrent reads are read from the calling thread only.
+            // do not declare concurrent reads are read from the calling thread only. A queued helper holds the
+            // tasks weakly, so a finished batch is not kept alive by helpers that have not started.
             Throwable submitFailure = null;
             try {
                 if (store.supportsConcurrentReads()) {
+                    Runnable helper = new SubtreeHelper(new WeakReference<>(tasks));
                     for (int h = 0; h < taskCount - 1; h++) {
-                        executor.execute(tasks::runClaimed);
+                        executor.execute(helper);
                     }
                 }
             } catch (RejectedExecutionException e) {
@@ -1133,6 +1140,7 @@ public final class MpfTrie {
          */
         private static final class SubtreeTasks {
             private final int[] slots;
+            private final NodeStore store;
             private final IntFunction<SubtreeResult> work;
             final SubtreeResult[] results = new SubtreeResult[16];
             final Throwable[] errors = new Throwable[16];
@@ -1140,15 +1148,28 @@ public final class MpfTrie {
             private int finished;
             private boolean closed;
 
-            SubtreeTasks(int[] slots, IntFunction<SubtreeResult> work) {
+            SubtreeTasks(int[] slots, NodeStore store, IntFunction<SubtreeResult> work) {
                 this.slots = slots;
+                this.store = store;
                 this.work = work;
             }
 
             /** Runs tasks until none is left to claim; a failed task stops further claims. */
             void runClaimed() {
+                runClaimed(false);
+            }
+
+            /**
+             * Runs tasks on a helper thread: like {@link #runClaimed()}, but stops as soon as the store does not
+             * allow concurrent reads on this thread (checked before each claim), leaving the rest to the caller.
+             */
+            void runClaimedAsHelper() {
+                runClaimed(true);
+            }
+
+            private void runClaimed(boolean helper) {
                 int slot;
-                while ((slot = claim()) >= 0) {
+                while ((!helper || store.supportsConcurrentReads()) && (slot = claim()) >= 0) {
                     SubtreeResult result = null;
                     Throwable error = null;
                     try {
@@ -1189,6 +1210,21 @@ public final class MpfTrie {
                 if (error != null) closed = true;
                 finished++;
                 notifyAll();
+            }
+        }
+
+        /** A helper runnable: claims tasks of a batch that is still referenced, from an executor thread. */
+        private static final class SubtreeHelper implements Runnable {
+            private final WeakReference<SubtreeTasks> tasks;
+
+            SubtreeHelper(WeakReference<SubtreeTasks> tasks) {
+                this.tasks = tasks;
+            }
+
+            @Override
+            public void run() {
+                SubtreeTasks current = tasks.get();
+                if (current != null) current.runClaimedAsHelper();
             }
         }
 

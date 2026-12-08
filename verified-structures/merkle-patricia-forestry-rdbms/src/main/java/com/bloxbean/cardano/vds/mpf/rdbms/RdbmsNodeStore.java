@@ -35,6 +35,7 @@ public class RdbmsNodeStore implements NodeStore, AutoCloseable {
     private final RdbmsMptSchema schema;
     private final byte keyPrefix;
     private final KeyCodec keyCodec;
+    private final boolean concurrentReads;
 
     // ThreadLocal for batch operations (matches RocksDB pattern)
     private static final ThreadLocal<Connection> TL_CONNECTION = new ThreadLocal<>();
@@ -47,11 +48,27 @@ public class RdbmsNodeStore implements NodeStore, AutoCloseable {
      * @param keyPrefix the key prefix (namespace ID, 0-255)
      */
     public RdbmsNodeStore(DbConfig config, byte keyPrefix) {
+        this(config, keyPrefix, false);
+    }
+
+    /**
+     * Creates an MPT node store that can allow concurrent reads (see {@link #supportsConcurrentReads()}).
+     *
+     * <p>Enable {@code concurrentReads} only when any thread may borrow its own connection from the data source and
+     * read committed nodes through it: not for a data source that routes by thread-local context, or that joins an
+     * externally managed transaction of the calling thread. Size the pool for the readers.</p>
+     *
+     * @param config          the database configuration
+     * @param keyPrefix       the key prefix (namespace ID, 0-255)
+     * @param concurrentReads whether reads from other threads may be used outside a transaction
+     */
+    public RdbmsNodeStore(DbConfig config, byte keyPrefix, boolean concurrentReads) {
         this.dataSource = config.dataSource();
         this.dialect = config.dialect();
         this.schema = new RdbmsMptSchema(config.tablePrefix());
         this.keyPrefix = keyPrefix;
         this.keyCodec = dialect.keyCodec();
+        this.concurrentReads = concurrentReads;
     }
 
     /**
@@ -66,12 +83,13 @@ public class RdbmsNodeStore implements NodeStore, AutoCloseable {
     /**
      * {@inheritDoc}
      *
-     * <p>{@code true} unless an {@code RdbmsNodeStore} transaction is open on the calling thread. Each concurrent read
-     * borrows its own connection from the data source.</p>
+     * <p>{@code false} unless the store was created with {@code concurrentReads} enabled, and then only while no
+     * {@code RdbmsNodeStore} transaction is open on the calling thread. Each concurrent read borrows its own
+     * connection from the data source.</p>
      */
     @Override
     public boolean supportsConcurrentReads() {
-        return TL_CONNECTION.get() == null && TL_STAGED.get() == null;
+        return concurrentReads && TL_CONNECTION.get() == null && TL_STAGED.get() == null;
     }
 
     @Override

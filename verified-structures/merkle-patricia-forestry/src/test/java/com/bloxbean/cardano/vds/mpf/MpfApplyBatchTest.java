@@ -8,6 +8,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -371,6 +372,28 @@ class MpfApplyBatchTest {
         long reads = store.reads.get();
         queued.forEach(Runnable::run);
         assertEquals(reads, store.reads.get(), "late helpers find no task");
+    }
+
+    @Test
+    void queuedHelpersDoNotKeepAFinishedBatchAlive() throws Exception {
+        List<Runnable> queued = new ArrayList<>();
+        WeakReference<NodeStore> storeRef = applyWithQueuedHelpers(queued);
+        assertFalse(queued.isEmpty());
+        for (int i = 0; i < 100 && storeRef.get() != null; i++) {
+            System.gc();
+            Thread.sleep(10);
+        }
+        assertNull(storeRef.get(), "the batch's store is collectable while helpers are still queued");
+        queued.forEach(Runnable::run);
+    }
+
+    private static WeakReference<NodeStore> applyWithQueuedHelpers(List<Runnable> queued) {
+        Scenario s = Scenario.random(96, 500, 800);
+        CountingStore store = new CountingStore(s.base.copy());
+        MpfTrie trie = new MpfTrie(store, s.baseRoot);
+        trie.setParallelBatch(true);
+        trie.applyBatch(s.batch, queued::add);
+        return new WeakReference<>(store);
     }
 
     @Test

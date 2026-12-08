@@ -15,11 +15,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -215,6 +220,141 @@ class MpfApplyBatchRocksDbTest {
             try (Stream<Path> files = Files.walk(runDir)) {
                 files.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
             }
+        }
+    }
+
+    /**
+     * A helper thread with its own {@code withBatch} session (here staging A's leaf without its key under the same
+     * hash) does not take tasks: the batch gives the same nodes and entries as a calling-thread run.
+     */
+    @Test
+    void helperWithItsOwnSessionLeavesTheTasksToTheCaller() throws Exception {
+        ReversedRun withSessionHelper = reversedLegacyLeafRun(true);
+        ReversedRun callerOnly = reversedLegacyLeafRun(false);
+        assertArrayEquals(callerOnly.root, withSessionHelper.root);
+        assertEquals(callerOnly.nodes, withSessionHelper.nodes, "stored nodes");
+        assertEquals(callerOnly.entries, withSessionHelper.entries, "entries");
+        assertTrue(withSessionHelper.helperCalls > 0, "helpers were submitted");
+        assertFalse(withSessionHelper.entries.stream().anyMatch(e -> e.startsWith("null=")), "keys kept");
+    }
+
+    private static final class ReversedRun {
+        byte[] root;
+        List<String> nodes;
+        List<String> entries;
+        int helperCalls;
+    }
+
+    private ReversedRun reversedLegacyLeafRun(boolean helperSession) throws Exception {
+        Path runDir = Files.createTempDirectory("mpf-apply-batch-helper-session-");
+        try (RocksDbNodeStore runStore = new RocksDbNodeStore(runDir.toString())) {
+            Random rnd = new Random(6);
+            List<Mutation> base = new ArrayList<>();
+            for (int nibble = 0; nibble < 16; nibble++) {
+                if (nibble == 5) continue;
+                for (byte[] k : keysWithPrefix(rnd, nibble, -1, 3)) base.add(Mutation.put(k, bytes(rnd, 24)));
+            }
+            byte[] keyA = keysWithPrefix(rnd, 5, 1, 1).get(0);
+            byte[] keyB = keysWithPrefix(rnd, 5, 2, 1).get(0);
+            base.add(Mutation.put(keyA, bytes(rnd, 24)));
+            base.add(Mutation.put(keyB, bytes(rnd, 24)));
+            MpfTrie trie = new MpfTrie(runStore);
+            session(runStore, () -> apply(trie, base));
+
+            // A's committed leaf keeps its key; the keyless form is what a helper's own session would stage.
+            byte[] keySuffix = new byte[keyA.length + 1];
+            keySuffix[0] = (byte) (0x40 + keyA.length);
+            System.arraycopy(keyA, 0, keySuffix, 1, keyA.length);
+            Map<byte[], byte[]> keylessLeaves = new LinkedHashMap<>();
+            try (RocksIterator it = runStore.db().newIterator(runStore.nodesHandle())) {
+                for (it.seekToFirst(); it.isValid(); it.next()) {
+                    byte[] v = it.value();
+                    if (v[0] == (byte) 0x83 && endsWith(v, keySuffix)) {
+                        byte[] keyless = new byte[v.length - keySuffix.length];
+                        keyless[0] = (byte) 0x82;
+                        System.arraycopy(v, 1, keyless, 1, keyless.length - 1);
+                        keylessLeaves.put(runStore.keyPrefixer().unprefix(it.key()), keyless);
+                    }
+                }
+            }
+            assertFalse(keylessLeaves.isEmpty());
+
+            List<Mutation> batch = new ArrayList<>();
+            batch.add(Mutation.delete(keyB));
+            for (int nibble = 0; nibble < 16; nibble++) {
+                if (nibble == 5) continue;
+                for (byte[] k : keysWithPrefix(rnd, nibble, -1, 2)) batch.add(Mutation.put(k, bytes(rnd, 24)));
+            }
+
+            ReversedRun out = new ReversedRun();
+            trie.setParallelBatch(true);
+            if (helperSession) {
+                try (SessionWorker worker = new SessionWorker(runStore, keylessLeaves)) {
+                    trie.applyBatch(batch, worker);
+                    out.helperCalls = worker.calls;
+                }
+            } else {
+                trie.applyBatch(batch, Runnable::run);
+            }
+            out.root = trie.getRootHash();
+            out.nodes = new ArrayList<>();
+            try (RocksIterator it = runStore.db().newIterator(runStore.nodesHandle())) {
+                for (it.seekToFirst(); it.isValid(); it.next()) {
+                    out.nodes.add(HexUtil.encodeHexString(it.key()) + "=" + HexUtil.encodeHexString(it.value()));
+                }
+            }
+            out.entries = new ArrayList<>();
+            for (MpfTrie.Entry e : trie.getAllEntries()) {
+                out.entries.add((e.getKey() == null ? "null" : HexUtil.encodeHexString(e.getKey())) + "="
+                        + HexUtil.encodeHexString(e.getValue()));
+            }
+            return out;
+        } finally {
+            try (Stream<Path> files = Files.walk(runDir)) {
+                files.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
+    /**
+     * Executor with one worker thread that runs every task inside its own {@code withBatch} session, in which a
+     * few nodes are staged; {@code execute} waits until the worker has run the task. The session is never written.
+     */
+    private static final class SessionWorker implements Executor, AutoCloseable {
+        private final BlockingQueue<FutureTask<Void>> queue = new LinkedBlockingQueue<>();
+        private final FutureTask<Void> stop = new FutureTask<>(() -> null);
+        private final Thread thread;
+        private final WriteBatch workerBatch = new WriteBatch();
+        int calls;
+
+        SessionWorker(RocksDbNodeStore store, Map<byte[], byte[]> staged) {
+            thread = new Thread(() -> store.withBatch(workerBatch, () -> {
+                staged.forEach(store::put);
+                for (FutureTask<Void> task = queue.take(); task != stop; task = queue.take()) {
+                    task.run();
+                }
+                return null;
+            }), "session-worker");
+            thread.start();
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            calls++;
+            FutureTask<Void> task = new FutureTask<>(command, null);
+            queue.add(task);
+            try {
+                task.get();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
+        public void close() throws Exception {
+            queue.add(stop);
+            thread.join();
+            workerBatch.close();
         }
     }
 
