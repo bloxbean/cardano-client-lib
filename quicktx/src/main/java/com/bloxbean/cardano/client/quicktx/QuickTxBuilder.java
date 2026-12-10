@@ -4,6 +4,7 @@ import com.bloxbean.cardano.client.address.Address;
 import com.bloxbean.cardano.client.api.*;
 import com.bloxbean.cardano.client.api.exception.ApiRuntimeException;
 import com.bloxbean.cardano.client.api.model.Amount;
+import com.bloxbean.cardano.client.api.model.ProtocolParams;
 import com.bloxbean.cardano.client.api.model.Result;
 import com.bloxbean.cardano.client.api.model.Utxo;
 import com.bloxbean.cardano.client.backend.api.*;
@@ -801,8 +802,9 @@ public class QuickTxBuilder {
             if (scriptSupplier != null)
                 txBuilderContext.setScriptSupplier(scriptSupplier);
 
-            if (serializationEra != null)
-                txBuilderContext.withSerializationEra(serializationEra);
+            Era buildEra = resolveBuildEra(serializationEra, txBuilderContext.getProtocolParams());
+            if (buildEra != null)
+                txBuilderContext.withSerializationEra(buildEra);
 
             //If collateral inputs are set, exclude them from utxo selection
             if (collateralInputs != null && !collateralInputs.isEmpty()) {
@@ -1674,9 +1676,14 @@ public class QuickTxBuilder {
         }
 
         /**
-         * Set the serialization era for the transaction.
+         * Set the serialization era for the transaction. The era also decides which certificates QuickTx writes, e.g.
+         * {@code RegCert}/{@code UnregCert} (tags 7/8) instead of {@code StakeRegistration}/{@code StakeDeregistration}
+         * (tags 0/1) from Dijkstra.
+         * <p>
+         * When no era is set, it is taken from the protocol parameters: a major protocol version of 12 or later builds
+         * in Dijkstra; earlier versions keep the default (Conway) format. An era set here always wins.
          *
-         * @param era The serialization era to set. By default, Conway Era format is used for serialization.
+         * @param era The serialization era to set, or null to choose it from the protocol parameters.
          * @return The TxContext object.
          */
         public TxContext withSerializationEra(Era era) {
@@ -1756,4 +1763,26 @@ public class QuickTxBuilder {
         }
     }
 
+
+    /**
+     * The era to build a transaction in. An explicit era wins. Otherwise a major protocol version of 12 or later
+     * (Dijkstra) selects Dijkstra; an earlier or unknown version returns null, which keeps the default (Conway) format
+     * and leaves the transaction's era unset, as before.
+     *
+     * @param explicitEra    the era set with {@code withSerializationEra}, or null
+     * @param protocolParams the protocol parameters the transaction is built with, or null
+     * @return the era to set on the build context, or null for the default
+     */
+    static Era resolveBuildEra(Era explicitEra, ProtocolParams protocolParams) {
+        if (explicitEra != null)
+            return explicitEra;
+        if (protocolParams == null || protocolParams.getProtocolMajorVer() == null)
+            return null;
+
+        int major = protocolParams.getProtocolMajorVer();
+        if (major < 2) // Byron or invalid: keep the default
+            return null;
+        Era era = Era.fromProtocolVersion(major);
+        return era.compareTo(Era.Dijkstra) >= 0 ? era : null;
+    }
 }
