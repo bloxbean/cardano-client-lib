@@ -8,6 +8,7 @@ import com.bloxbean.cardano.client.quicktx.IntentContext;
 import com.bloxbean.cardano.client.quicktx.ScriptRef;
 import com.bloxbean.cardano.client.quicktx.serialization.VariableResolver;
 import com.bloxbean.cardano.client.transaction.spec.TransactionWitnessSet;
+import com.bloxbean.cardano.client.transaction.util.UniqueList;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -150,6 +151,13 @@ public class ScriptValidatorAttachmentIntent implements TxScriptAttachmentIntent
                 } else if (s instanceof PlutusV3Script) {
                     if (!txn.getWitnessSet().getPlutusV3Scripts().contains(s))
                         txn.getWitnessSet().getPlutusV3Scripts().add((PlutusV3Script) s);
+                } else if (s instanceof PlutusV4Script) {
+                    if (txn.getWitnessSet().getPlutusV4Scripts() == null)
+                        txn.getWitnessSet().setPlutusV4Scripts(new UniqueList<>());
+                    if (!txn.getWitnessSet().getPlutusV4Scripts().contains(s))
+                        txn.getWitnessSet().getPlutusV4Scripts().add((PlutusV4Script) s);
+                } else {
+                    throw new TxBuildException("Unsupported Plutus script type: " + s.getClass().getName());
                 }
             } catch (Exception e) {
                 throw new RuntimeException("Failed to attach validator", e);
