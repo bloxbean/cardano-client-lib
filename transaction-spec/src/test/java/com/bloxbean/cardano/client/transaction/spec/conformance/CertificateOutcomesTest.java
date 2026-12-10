@@ -162,10 +162,9 @@ class CertificateOutcomesTest {
 
     private static List<String> outcomes() throws IOException, NoSuchAlgorithmException {
         List<String> lines = new ArrayList<>();
-        Path conway = Path.of(System.getProperty("cbor.dataset")).resolve("conway");
         for (var rule : RULES.entrySet()) {
             List<Path> categories;
-            try (Stream<Path> directories = Files.list(conway.resolve(rule.getKey()))) {
+            try (Stream<Path> directories = Files.list(CborDataset.rule("conway", rule.getKey()))) {
                 categories = directories.filter(Files::isDirectory).sorted().collect(Collectors.toList());
             }
             for (Path category : categories) {
