@@ -7,7 +7,7 @@
 # bignum-ratio-reduces-in-range (now 2^65/2^66) and manual-invalid bignum-numerator-above-word64 (now 2^64/1). These
 # lenient models check no ranges and do not reduce; that is the Haskell-strict policy's (ADR 0005).
 # Pin bump to cardano-cbor-dataset f8b238b4: upstream regenerated Conway's mutated samples with the ledger of
-# cardano-node 11.1.3, so the invalid-zap-1..3 lines changed, and 17 of them are new: severities 2 and 3 of the
+# cardano-node 11.1.3, so the invalid-zap-1..3 lines changed, and 17 groups are new (27 lines, as the credential rules have two entry points each): severities 2 and 3 of the
 # credential rules, drep, dns_name and url, and severity 3 of anchor, were empty before. transaction_body has 3 more
 # manual-invalid samples, all rejected. The valid, manual-valid and invalid-zap-0 lines are unchanged.
 # The decoders at caf4e430, with this test reading the renamed directories, give these lines at f8b238b4 except the two
