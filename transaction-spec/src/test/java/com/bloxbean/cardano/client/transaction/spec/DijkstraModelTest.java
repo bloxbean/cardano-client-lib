@@ -164,7 +164,7 @@ class DijkstraModelTest {
                 parameter(53, "perasBootstrapRound", b -> b.perasBootstrapRound(Optional.of(1L))),
                 parameter(54, "perasQuorumThresholdSafetyMargin", b -> b.perasQuorumThresholdSafetyMargin(
                         unit(1, 2))),
-                parameter(55, "refInputsCostPerMultiAssetPolicy", b -> b.refInputsCostPerMultiAssetPolicy(
+                parameter(55, "refInputsCostPerMultiAssetByte", b -> b.refInputsCostPerMultiAssetByte(
                         BigInteger.ONE)),
                 parameter(56, "refInputsCostPerDatumByte", b -> b.refInputsCostPerDatumByte(BigInteger.ONE)));
     }
@@ -787,7 +787,7 @@ class DijkstraModelTest {
         set(one.getPerasTargetCommitteeSize(), builder::perasTargetCommitteeSize);
         set(one.getPerasBootstrapRound(), builder::perasBootstrapRound);
         set(one.getPerasQuorumThresholdSafetyMargin(), builder::perasQuorumThresholdSafetyMargin);
-        set(one.getRefInputsCostPerMultiAssetPolicy(), builder::refInputsCostPerMultiAssetPolicy);
+        set(one.getRefInputsCostPerMultiAssetByte(), builder::refInputsCostPerMultiAssetByte);
         set(one.getRefInputsCostPerDatumByte(), builder::refInputsCostPerDatumByte);
     }
 

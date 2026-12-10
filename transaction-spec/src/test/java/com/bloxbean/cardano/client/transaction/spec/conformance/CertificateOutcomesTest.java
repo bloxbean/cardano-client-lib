@@ -211,7 +211,7 @@ class CertificateOutcomesTest {
             "maxEndorserBlockReferencesSize", "maxEndorserBlockTxsSize", "maxEndorserBlockExUnits",
             "maxRefScriptSizePerEndorserBlock", "perasMinCandidateBlockAge", "perasHealingFactor", "perasCertBoost",
             "perasTargetCommitteeSize", "perasBootstrapRound", "perasQuorumThresholdSafetyMargin",
-            "refInputsCostPerMultiAssetPolicy", "refInputsCostPerDatumByte");
+            "refInputsCostPerMultiAssetByte", "refInputsCostPerDatumByte");
 
     /** The whole model by reflection, as most certificates define no {@code equals}. Sets are sorted. */
     static String describe(Object value) {

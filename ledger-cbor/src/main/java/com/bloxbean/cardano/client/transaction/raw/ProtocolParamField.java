@@ -88,7 +88,7 @@ public enum ProtocolParamField {
     PERAS_TARGET_COMMITTEE_SIZE(52, UINT16, Era.Dijkstra, null),
     PERAS_BOOTSTRAP_ROUND(53, OPTIONAL_UINT32, Era.Dijkstra, null),
     PERAS_QUORUM_THRESHOLD_SAFETY_MARGIN(54, UNIT_INTERVAL, Era.Dijkstra, null),
-    REF_INPUTS_COST_PER_MULTI_ASSET_POLICY(55, COIN, Era.Dijkstra, null),
+    REF_INPUTS_COST_PER_MULTI_ASSET_BYTE(55, COIN, Era.Dijkstra, null),
     REF_INPUTS_COST_PER_DATUM_BYTE(56, COIN, Era.Dijkstra, null);
 
     /** The {@code protocol_param_update} rule, a keyed record. */
