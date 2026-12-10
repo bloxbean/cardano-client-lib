@@ -288,6 +288,14 @@
           "parameterTypes": []
         },
         {
+          "name": "getRefScriptCostMultiplier",
+          "parameterTypes": []
+        },
+        {
+          "name": "getRefScriptCostStride",
+          "parameterTypes": []
+        },
+        {
           "name": "getRho",
           "parameterTypes": []
         },
@@ -605,6 +613,18 @@
           "name": "setPvtPPSecurityGroup",
           "parameterTypes": [
             "java.math.BigDecimal"
+          ]
+        },
+        {
+          "name": "setRefScriptCostMultiplier",
+          "parameterTypes": [
+            "java.math.BigDecimal"
+          ]
+        },
+        {
+          "name": "setRefScriptCostStride",
+          "parameterTypes": [
+            "java.lang.Integer"
           ]
         },
         {
