@@ -44,4 +44,33 @@ public enum Era {
             throw new IllegalArgumentException("Byron (era " + hfcEraIndex + ") is not supported");
         throw new IllegalArgumentException("Unknown era " + hfcEraIndex);
     }
+
+    /**
+     * The era a protocol version belongs to, for choosing the era to build or serialize a transaction in from the
+     * protocol parameters' major version: 2 Shelley, 3 Allegra, 4 Mary, 5-6 Alonzo, 7-8 Babbage, 9-11 Conway and 12 or
+     * later Dijkstra. A major version past Dijkstra's is reported as Dijkstra, the latest era CCL can write.
+     *
+     * @param protocolMajorVersion the major protocol version, e.g. {@code ProtocolParams.protocolMajorVer}
+     * @return the era
+     * @throws IllegalArgumentException for Byron (0, 1) and negative versions
+     */
+    public static Era fromProtocolVersion(int protocolMajorVersion) {
+        if (protocolMajorVersion < 0)
+            throw new IllegalArgumentException("Invalid protocol major version " + protocolMajorVersion);
+        if (protocolMajorVersion <= 1)
+            throw new IllegalArgumentException("Byron (protocol version " + protocolMajorVersion + ") is not supported");
+        switch (protocolMajorVersion) {
+            case 2: return Shelley;
+            case 3: return Allegra;
+            case 4: return Mary;
+            case 5:
+            case 6: return Alonzo;
+            case 7:
+            case 8: return Babbage;
+            case 9:
+            case 10:
+            case 11: return Conway;
+            default: return Dijkstra;
+        }
+    }
 }
