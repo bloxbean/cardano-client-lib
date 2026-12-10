@@ -1768,6 +1768,11 @@ public class QuickTxBuilder {
      * The era to build a transaction in. An explicit era wins. Otherwise a major protocol version of 12 or later
      * (Dijkstra) selects Dijkstra; an earlier or unknown version returns null, which keeps the default (Conway) format
      * and leaves the transaction's era unset, as before.
+     * <p>
+     * A network that enters Dijkstra by configuration rather than by a protocol version update, such as a devnet with
+     * {@code TestDijkstraHardForkAtEpoch} or a Leios release-candidate network, keeps an earlier protocol version (10
+     * on the rc-2026w49 devnet). There, set the era with {@code withSerializationEra(Era.Dijkstra)}: such a node still
+     * accepts the Conway transaction form, but not the Conway stake (de)registration certificates.
      *
      * @param explicitEra    the era set with {@code withSerializationEra}, or null
      * @param protocolParams the protocol parameters the transaction is built with, or null
