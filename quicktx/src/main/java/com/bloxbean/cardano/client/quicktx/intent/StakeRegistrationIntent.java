@@ -160,7 +160,9 @@ public class StakeRegistrationIntent implements TxIntent {
                 // Dijkstra removes tag 0; a script can witness only the deposit-carrying form, in any era.
                 // The deposit equals the one deposit resolution funds, so balancing does not change.
                 int certIndex;
-                if (StakeCertificates.requiresDepositCertificates(ctx.getSerializationEra(), ctx.getProtocolParams()) || rdData != null) {
+                boolean depositCert = StakeCertificates.requiresDepositCertificates(ctx.getSerializationEra(),
+                        ctx.getProtocolParams());
+                if (depositCert || rdData != null) {
                     BigInteger keyDeposit = DepositHelper.getDepositAmount(
                             ctx.getProtocolParams(), DepositHelper.DepositType.STAKE_KEY_REGISTRATION);
                     certIndex = StakeCertificates.addCertificate(txn, new RegCert(stakeCredential, keyDeposit));
