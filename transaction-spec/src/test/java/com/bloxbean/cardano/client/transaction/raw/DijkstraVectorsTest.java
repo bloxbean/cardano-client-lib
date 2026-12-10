@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,14 +77,21 @@ class DijkstraVectorsTest {
             RawHeader header = block.rawHeader();
             JsonNode expected = vector.expected();
             String name = vector.name();
-            hashes.put(name, encodeHexString(header.hash()));
+            // These networks hashed the whole header: 10-item headers always do, and the 12-item ones here come from
+            // Leios prototypes before cardano-ledger 40ab7c1582, after which a Leios header hashes its body and raw
+            // signature (RawHeaderTest, and the rc-2026w49 vectors below).
+            byte[] wholeHeaderHash = Blake2bUtil.blake2bHash256(block.header().bytes());
+            hashes.put(name, encodeHexString(wholeHeaderHash));
 
             assertThat(block.era()).as(name).isEqualTo(Era.Dijkstra);
             assertThat(header.bodyHash()).as(name).isEqualTo(block.bodyHash());
             assertThat(header.bodySize()).as(name).isEqualTo(blockBody(vector.cbor()).length());
-            assertThat(header.hash()).as(name).isEqualTo(Blake2bUtil.blake2bHash256(block.header().bytes()));
+            if (expected.get("headerItems").asInt() == 10)
+                assertThat(header.hash()).as(name).isEqualTo(wholeHeaderHash);
+            else
+                assertThat(header.hash()).as(name).isEqualTo(leiosHeaderHash(block.header()));
             if (expected.has("blockHash"))
-                assertThat(encodeHexString(header.hash())).as(name).isEqualTo(expected.get("blockHash").asText());
+                assertThat(encodeHexString(wholeHeaderHash)).as(name).isEqualTo(expected.get("blockHash").asText());
             if (expected.has("blockNumber"))
                 assertThat(header.blockNumber()).as(name).isEqualTo(expected.get("blockNumber").asLong());
             if (expected.has("slot"))
@@ -122,6 +130,15 @@ class DijkstraVectorsTest {
                 .findFirst().orElseThrow();
         assertThat(block(certifying.cbor()).rawHeader().prevHash().map(hash -> encodeHexString(hash)))
                 .contains(hashes.get(certifying.expected().get("prevIs").asText()));
+    }
+
+    // The Leios header hash: the header body's original bytes, then the raw KES signature.
+    private static byte[] leiosHeaderHash(CborSpan header) {
+        byte[] body = header.get(0).bytes();
+        byte[] signature = RawItems.bytes(header.get(1));
+        byte[] hashed = Arrays.copyOf(body, body.length + signature.length);
+        System.arraycopy(signature, 0, hashed, body.length, signature.length);
+        return Blake2bUtil.blake2bHash256(hashed);
     }
 
     // Each transaction as the block gives it, and as it was submitted.
