@@ -1,5 +1,8 @@
 package com.bloxbean.cardano.client.quicktx;
 
+import co.nstant.in.cbor.model.Array;
+import co.nstant.in.cbor.model.Map;
+import co.nstant.in.cbor.model.UnsignedInteger;
 import com.bloxbean.cardano.client.account.Account;
 import com.bloxbean.cardano.client.address.AddressProvider;
 import com.bloxbean.cardano.client.api.TransactionProcessor;
@@ -8,6 +11,7 @@ import com.bloxbean.cardano.client.api.impl.StaticTransactionEvaluator;
 import com.bloxbean.cardano.client.api.model.Amount;
 import com.bloxbean.cardano.client.api.model.ProtocolParams;
 import com.bloxbean.cardano.client.api.model.Utxo;
+import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
 import com.bloxbean.cardano.client.common.model.Networks;
 import com.bloxbean.cardano.client.crypto.Blake2bUtil;
 import com.bloxbean.cardano.client.function.helper.SignerProviders;
@@ -38,7 +42,8 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.BDDMockito.given;
 
 /**
- * Stake (de)registration certificates by the era QuickTx builds in.
+ * Stake (de)registration certificates by protocol version and the era QuickTx builds in: tags 7/8 from protocol
+ * version 12 or with the Dijkstra era set, in the default (Conway) transaction form unless the era is set.
  */
 class DijkstraStakeCertTest extends QuickTxBaseTest {
     private static final BigInteger KEY_DEPOSIT = BigInteger.valueOf(2_000_000);
@@ -95,24 +100,33 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
 
     @Test
     @SneakyThrows
-    void registration_dijkstra_usesRegCertWithDeposit() {
+    void registration_pv12_usesRegCertWithDeposit_inConwayForm() {
         Tx tx = new Tx().registerStakeAddress(address).from(address);
 
         Transaction transaction = builder(dijkstraParams).compose(tx).build();
 
-        assertThat(transaction.getEra()).isEqualTo(Era.Dijkstra);
+        assertThat(transaction.getEra()).isNull();
         assertThat(transaction.getBody().getCerts()).hasSize(1);
         RegCert cert = (RegCert) transaction.getBody().getCerts().get(0);
         assertThat(cert.getCoin()).isEqualTo(KEY_DEPOSIT);
         assertThat(cert.getStakeCredential().getHash()).isEqualTo(account.stakeHdKeyPair().getPublicKey().getKeyHash());
         // The deposit is taken once: inputs = outputs + fee + deposit
         assertBalanced(transaction, KEY_DEPOSIT.negate());
-        // Writes in Dijkstra (tag 0 cannot be written there)
-        transaction.serialize();
+        assertWireForm(transaction, 4, 7);
     }
 
     @Test
-    void registration_explicitConwayEra_overridesPv12() {
+    void registration_pv10_usesStakeRegistrationTag0() {
+        Transaction transaction = builder(conwayParams)
+                .compose(new Tx().registerStakeAddress(address).from(address))
+                .build();
+
+        assertWireForm(transaction, 4, 0);
+    }
+
+    @Test
+    void registration_explicitConwayEra_pv12_stillUsesRegCert() {
+        // Tag 0 is gone at PV 12 whatever form the transaction is written in
         Tx tx = new Tx().registerStakeAddress(address).from(address);
 
         Transaction transaction = builder(dijkstraParams).compose(tx)
@@ -120,11 +134,25 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
                 .build();
 
         assertThat(transaction.getEra()).isEqualTo(Era.Conway);
-        assertThat(transaction.getBody().getCerts().get(0)).isExactlyInstanceOf(StakeRegistration.class);
+        assertThat(transaction.getBody().getCerts().get(0)).isExactlyInstanceOf(RegCert.class);
+        assertWireForm(transaction, 4, 7);
     }
 
     @Test
-    void registration_explicitDijkstraEra_overridesPv10() {
+    void registration_explicitDijkstraEra_pv12_usesDijkstraForm() {
+        Tx tx = new Tx().registerStakeAddress(address).from(address);
+
+        Transaction transaction = builder(dijkstraParams).compose(tx)
+                .withSerializationEra(Era.Dijkstra)
+                .build();
+
+        assertThat(transaction.getEra()).isEqualTo(Era.Dijkstra);
+        assertWireForm(transaction, 3, 7);
+    }
+
+    @Test
+    void registration_explicitDijkstraEra_pv10_usesRegCert() {
+        // A network that enters Dijkstra by configuration keeps an earlier protocol version
         Tx tx = new Tx().registerStakeAddress(address).from(address);
 
         Transaction transaction = builder(conwayParams).compose(tx)
@@ -133,6 +161,7 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
 
         assertThat(transaction.getEra()).isEqualTo(Era.Dijkstra);
         assertThat(transaction.getBody().getCerts().get(0)).isExactlyInstanceOf(RegCert.class);
+        assertWireForm(transaction, 3, 7);
     }
 
     @Test
@@ -198,12 +227,12 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
     }
 
     @Test
-    void txPlan_pv12_buildsRegCertInDijkstra() {
+    void txPlan_pv12_buildsRegCert() {
         String yaml = TxPlan.from(new Tx().registerStakeAddress(address).from(address)).toYaml();
 
         Transaction transaction = builder(dijkstraParams).compose(TxPlan.from(yaml)).build();
 
-        assertThat(transaction.getEra()).isEqualTo(Era.Dijkstra);
+        assertThat(transaction.getEra()).isNull();
         assertThat(transaction.getBody().getCerts().get(0)).isExactlyInstanceOf(RegCert.class);
     }
 
@@ -237,11 +266,12 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
         assertThat(transaction.getBody().getCerts()).hasSize(1);
         assertThat(transaction.getBody().getCerts().get(0)).isExactlyInstanceOf(StakeDeregistration.class);
         assertBalanced(transaction, KEY_DEPOSIT);
+        assertWireForm(transaction, 4, 1);
     }
 
     @Test
     @SneakyThrows
-    void deregistration_dijkstra_usesUnregCertWithRefund() {
+    void deregistration_pv12_usesUnregCertWithRefund_inConwayForm() {
         Tx tx = new Tx().deregisterStakeAddress(address).from(address);
 
         Transaction transaction = builder(dijkstraParams).compose(tx)
@@ -249,13 +279,30 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
                 .withSigner(SignerProviders.stakeKeySignerFrom(account))
                 .buildAndSign();
 
-        assertThat(transaction.getEra()).isEqualTo(Era.Dijkstra);
+        assertThat(transaction.getEra()).isNull();
         assertThat(transaction.getBody().getCerts()).hasSize(1);
         UnregCert cert = (UnregCert) transaction.getBody().getCerts().get(0);
         assertThat(cert.getCoin()).isEqualTo(KEY_DEPOSIT);
         // The refund is counted once: inputs + refund = outputs + fee
         assertBalanced(transaction, KEY_DEPOSIT);
-        transaction.serialize();
+        assertWireForm(transaction, 4, 8);
+    }
+
+    @Test
+    void deregistration_explicitDijkstraEra_usesUnregCert_inDijkstraForm() {
+        for (ProtocolParams pp : List.of(conwayParams, dijkstraParams)) {
+            Transaction transaction = builder(pp)
+                    .compose(new Tx().deregisterStakeAddress(address).from(address))
+                    .withSerializationEra(Era.Dijkstra)
+                    .withSigner(SignerProviders.signerFrom(account))
+                    .withSigner(SignerProviders.stakeKeySignerFrom(account))
+                    .buildAndSign();
+
+            assertThat(transaction.getEra()).isEqualTo(Era.Dijkstra);
+            assertThat(((UnregCert) transaction.getBody().getCerts().get(0)).getCoin()).isEqualTo(KEY_DEPOSIT);
+            assertBalanced(transaction, KEY_DEPOSIT);
+            assertWireForm(transaction, 3, 8);
+        }
     }
 
     @Test
@@ -265,6 +312,20 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
                 .compose(new Tx().registerStakeAddress(address).from(address))
                 .build();
         assertThatThrownBy(() -> transaction.serialize(Era.Dijkstra)).isInstanceOf(Exception.class);
+    }
+
+    /**
+     * Asserts the serialized transaction has {@code items} top-level items (4 Conway, 3 Dijkstra) and that its first
+     * certificate has tag {@code certTag}.
+     */
+    @SneakyThrows
+    private void assertWireForm(Transaction transaction, int items, int certTag) {
+        Array array = (Array) CborSerializationUtil.deserialize(transaction.serialize());
+        assertThat(array.getDataItems()).hasSize(items);
+        Map body = (Map) array.getDataItems().get(0);
+        Array certs = (Array) body.get(new UnsignedInteger(4));
+        Array cert = (Array) certs.getDataItems().get(0);
+        assertThat(((UnsignedInteger) cert.getDataItems().get(0)).getValue()).isEqualTo(BigInteger.valueOf(certTag));
     }
 
     /**

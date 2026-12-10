@@ -23,7 +23,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.BDDMockito.given;
 
 /**
- * The era QuickTx builds in: from the protocol parameters' major version unless set explicitly.
+ * The era QuickTx builds in: the default (Conway) form unless set explicitly, also at protocol version 12.
  */
 class QuickTxBuildEraTest extends QuickTxBaseTest {
     @Mock
@@ -64,25 +64,26 @@ class QuickTxBuildEraTest extends QuickTxBaseTest {
     }
 
     @Test
-    void resolveBuildEra_fromProtocolVersion() {
-        assertThat(QuickTxBuilder.resolveBuildEra(null, conwayParams)).isNull(); // default (Conway) format
-        assertThat(QuickTxBuilder.resolveBuildEra(null, dijkstraParams)).isEqualTo(Era.Dijkstra);
-        assertThat(QuickTxBuilder.resolveBuildEra(null, null)).isNull();
-        assertThat(QuickTxBuilder.resolveBuildEra(null, new ProtocolParams())).isNull();
-    }
+    @SneakyThrows
+    void payment_pv12_keepsDefaultConwayForm() {
+        // A Dijkstra node accepts the Conway 4-item transaction form, so PV 12 alone does not change the format
+        Tx tx = new Tx().payToAddress(new Account().baseAddress(), Amount.ada(5)).from(address);
 
-    @Test
-    void resolveBuildEra_explicitEraWins() {
-        assertThat(QuickTxBuilder.resolveBuildEra(Era.Conway, dijkstraParams)).isEqualTo(Era.Conway);
-        assertThat(QuickTxBuilder.resolveBuildEra(Era.Dijkstra, conwayParams)).isEqualTo(Era.Dijkstra);
+        Transaction transaction = builder(dijkstraParams).compose(tx).build();
+
+        assertThat(transaction.getEra()).isNull();
+        Array array = (Array) CborSerializationUtil.deserialize(transaction.serialize());
+        assertThat(array.getDataItems()).hasSize(4);
     }
 
     @Test
     @SneakyThrows
-    void payment_pv12_buildsDijkstraForm() {
+    void payment_explicitDijkstraEra_buildsDijkstraForm() {
         Tx tx = new Tx().payToAddress(new Account().baseAddress(), Amount.ada(5)).from(address);
 
-        Transaction transaction = builder(dijkstraParams).compose(tx).build();
+        Transaction transaction = builder(conwayParams).compose(tx)
+                .withSerializationEra(Era.Dijkstra)
+                .build();
 
         assertThat(transaction.getEra()).isEqualTo(Era.Dijkstra);
         Array array = (Array) CborSerializationUtil.deserialize(transaction.serialize());

@@ -1425,15 +1425,6 @@
       "condition": {
         "typeReached": "com.fasterxml.jackson.databind.ObjectMapper"
       },
-      "type": "com.bloxbean.cardano.client.quicktx.intent.StakeCertificates",
-      "allDeclaredConstructors": true,
-      "allDeclaredFields": true,
-      "methods": []
-    },
-    {
-      "condition": {
-        "typeReached": "com.fasterxml.jackson.databind.ObjectMapper"
-      },
       "type": "com.bloxbean.cardano.client.quicktx.intent.StakeDelegationIntent",
       "allDeclaredConstructors": true,
       "allDeclaredFields": true,

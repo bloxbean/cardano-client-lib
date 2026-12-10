@@ -4,7 +4,6 @@ import com.bloxbean.cardano.client.address.Address;
 import com.bloxbean.cardano.client.api.*;
 import com.bloxbean.cardano.client.api.exception.ApiRuntimeException;
 import com.bloxbean.cardano.client.api.model.Amount;
-import com.bloxbean.cardano.client.api.model.ProtocolParams;
 import com.bloxbean.cardano.client.api.model.Result;
 import com.bloxbean.cardano.client.api.model.Utxo;
 import com.bloxbean.cardano.client.backend.api.*;
@@ -802,9 +801,8 @@ public class QuickTxBuilder {
             if (scriptSupplier != null)
                 txBuilderContext.setScriptSupplier(scriptSupplier);
 
-            Era buildEra = resolveBuildEra(serializationEra, txBuilderContext.getProtocolParams());
-            if (buildEra != null)
-                txBuilderContext.withSerializationEra(buildEra);
+            if (serializationEra != null)
+                txBuilderContext.withSerializationEra(serializationEra);
 
             //If collateral inputs are set, exclude them from utxo selection
             if (collateralInputs != null && !collateralInputs.isEmpty()) {
@@ -1676,14 +1674,16 @@ public class QuickTxBuilder {
         }
 
         /**
-         * Set the serialization era for the transaction. The era also decides which certificates QuickTx writes, e.g.
-         * {@code RegCert}/{@code UnregCert} (tags 7/8) instead of {@code StakeRegistration}/{@code StakeDeregistration}
-         * (tags 0/1) from Dijkstra.
+         * Set the serialization era for the transaction. By default, Conway Era format is used for serialization, also
+         * when the protocol version is 12 (Dijkstra) or later, as a Dijkstra node accepts the Conway transaction form.
          * <p>
-         * When no era is set, it is taken from the protocol parameters: a major protocol version of 12 or later builds
-         * in Dijkstra; earlier versions keep the default (Conway) format. An era set here always wins.
+         * Stake (de)registration uses {@code RegCert}/{@code UnregCert} (tags 7/8) instead of
+         * {@code StakeRegistration}/{@code StakeDeregistration} (tags 0/1), which Dijkstra removes, when the protocol
+         * version is 12 or later or this era is Dijkstra. A network that enters Dijkstra by configuration rather than by
+         * a protocol version update, such as a devnet with {@code TestDijkstraHardForkAtEpoch}, keeps an earlier
+         * protocol version (10 on the rc-2026w49 devnet): set {@code Era.Dijkstra} here to get tags 7/8 there.
          *
-         * @param era The serialization era to set, or null to choose it from the protocol parameters.
+         * @param era The serialization era to set. By default, Conway Era format is used for serialization.
          * @return The TxContext object.
          */
         public TxContext withSerializationEra(Era era) {
@@ -1763,31 +1763,4 @@ public class QuickTxBuilder {
         }
     }
 
-
-    /**
-     * The era to build a transaction in. An explicit era wins. Otherwise a major protocol version of 12 or later
-     * (Dijkstra) selects Dijkstra; an earlier or unknown version returns null, which keeps the default (Conway) format
-     * and leaves the transaction's era unset, as before.
-     * <p>
-     * A network that enters Dijkstra by configuration rather than by a protocol version update, such as a devnet with
-     * {@code TestDijkstraHardForkAtEpoch} or a Leios release-candidate network, keeps an earlier protocol version (10
-     * on the rc-2026w49 devnet). There, set the era with {@code withSerializationEra(Era.Dijkstra)}: such a node still
-     * accepts the Conway transaction form, but not the Conway stake (de)registration certificates.
-     *
-     * @param explicitEra    the era set with {@code withSerializationEra}, or null
-     * @param protocolParams the protocol parameters the transaction is built with, or null
-     * @return the era to set on the build context, or null for the default
-     */
-    static Era resolveBuildEra(Era explicitEra, ProtocolParams protocolParams) {
-        if (explicitEra != null)
-            return explicitEra;
-        if (protocolParams == null || protocolParams.getProtocolMajorVer() == null)
-            return null;
-
-        int major = protocolParams.getProtocolMajorVer();
-        if (major < 2) // Byron or invalid: keep the default
-            return null;
-        Era era = Era.fromProtocolVersion(major);
-        return era.compareTo(Era.Dijkstra) >= 0 ? era : null;
-    }
 }

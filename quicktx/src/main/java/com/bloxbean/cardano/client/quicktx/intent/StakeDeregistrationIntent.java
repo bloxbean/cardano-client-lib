@@ -26,8 +26,8 @@ import java.math.BigInteger;
  * Intention for deregistering a stake address.
  * Captures the stake address to deregister and optional refund address.
  * <p>
- * In Conway (default) the certificate is {@code StakeDeregistration} (tag 1); in Dijkstra, which removes tag 1, it is
- * {@code UnregCert} (tag 8) carrying the refund. The refund is the protocol parameters' current key deposit, so it must
+ * Before protocol version 12 (default) the certificate is {@code StakeDeregistration} (tag 1); from protocol version 12
+ * (Dijkstra), which removes tag 1, or with the Dijkstra era set, it is {@code UnregCert} (tag 8) carrying the refund. The refund is the protocol parameters' current key deposit, so it must
  * equal the deposit paid at registration. Both forms need a witness from the stake credential.
  */
 @Data
@@ -167,7 +167,7 @@ public class StakeDeregistrationIntent implements TxIntent {
                 BigInteger keyDeposit = DepositHelper.getDepositAmount(
                     ctx.getProtocolParams(), DepositHelper.DepositType.STAKE_KEY_REGISTRATION);
 
-                Certificate cert = StakeCertificates.requiresDepositCertificates(ctx.getSerializationEra())
+                Certificate cert = StakeCertificates.requiresDepositCertificates(ctx.getSerializationEra(), ctx.getProtocolParams())
                         ? new UnregCert(stakeCredential, keyDeposit)
                         : new StakeDeregistration(stakeCredential);
                 int certIndex = StakeCertificates.addCertificate(txn, cert);

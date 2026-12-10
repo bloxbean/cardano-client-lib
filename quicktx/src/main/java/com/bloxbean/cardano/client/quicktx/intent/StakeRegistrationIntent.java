@@ -26,14 +26,14 @@ import java.util.Objects;
  * Intention for registering a stake address.
  * Captures the stake address that needs to be registered.
  * <p>
- * The certificate depends on the era the transaction is built in:
+ * The certificate depends on the protocol version and the era the transaction is built in:
  * <ul>
- *     <li>Conway (default): {@code StakeRegistration} (tag 0), which needs no witness. With a redeemer, {@code RegCert}
- *     (tag 7) instead, the registration a script credential can witness.</li>
- *     <li>Dijkstra: {@code RegCert} (tag 7) with the key deposit, as Dijkstra removes tag 0. {@code RegCert} needs a
- *     witness from the stake credential: for a key, sign with the stake key (e.g.
- *     {@code withSigner(SignerProviders.stakeKeySignerFrom(account))}), which also counts the witness in the fee;
- *     for a script, a redeemer and the attached certificate validator (or the native script).</li>
+ *     <li>Before protocol version 12 (default): {@code StakeRegistration} (tag 0), which needs no witness. With a
+ *     redeemer, {@code RegCert} (tag 7) instead, the registration a script credential can witness.</li>
+ *     <li>Protocol version 12 (Dijkstra) or later, or the Dijkstra era set: {@code RegCert} (tag 7) with the key
+ *     deposit, as Dijkstra removes tag 0. {@code RegCert} needs a witness from the stake credential: for a key, sign
+ *     with the stake key (e.g. {@code withSigner(SignerProviders.stakeKeySignerFrom(account))}), which also counts the
+ *     witness in the fee; for a script, a redeemer and the attached certificate validator (or the native script).</li>
  * </ul>
  * The deposit is the protocol parameters' key deposit in both forms, and is funded by deposit resolution.
  */
@@ -160,7 +160,7 @@ public class StakeRegistrationIntent implements TxIntent {
                 // Dijkstra removes tag 0; a script can witness only the deposit-carrying form, in any era.
                 // The deposit equals the one deposit resolution funds, so balancing does not change.
                 int certIndex;
-                if (StakeCertificates.requiresDepositCertificates(ctx.getSerializationEra()) || rdData != null) {
+                if (StakeCertificates.requiresDepositCertificates(ctx.getSerializationEra(), ctx.getProtocolParams()) || rdData != null) {
                     BigInteger keyDeposit = DepositHelper.getDepositAmount(
                             ctx.getProtocolParams(), DepositHelper.DepositType.STAKE_KEY_REGISTRATION);
                     certIndex = StakeCertificates.addCertificate(txn, new RegCert(stakeCredential, keyDeposit));

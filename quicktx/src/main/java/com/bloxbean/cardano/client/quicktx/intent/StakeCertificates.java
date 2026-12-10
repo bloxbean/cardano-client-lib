@@ -1,6 +1,7 @@
 package com.bloxbean.cardano.client.quicktx.intent;
 
 import com.bloxbean.cardano.client.address.Address;
+import com.bloxbean.cardano.client.api.model.ProtocolParams;
 import com.bloxbean.cardano.client.function.exception.TxBuildException;
 import com.bloxbean.cardano.client.plutus.spec.ExUnits;
 import com.bloxbean.cardano.client.plutus.spec.PlutusData;
@@ -25,14 +26,25 @@ final class StakeCertificates {
     }
 
     /**
-     * Whether stake (de)registration must use the deposit-carrying certificates {@code RegCert}/{@code UnregCert}
-     * (tags 7/8). Dijkstra removes {@code StakeRegistration}/{@code StakeDeregistration} (tags 0/1).
-     *
-     * @param era the era the transaction is built in; null is the default (Conway)
-     * @return true from Dijkstra on
+     * The first protocol major version of Dijkstra.
      */
-    static boolean requiresDepositCertificates(Era era) {
-        return era != null && era.compareTo(Era.Dijkstra) >= 0;
+    private static final int DIJKSTRA_PROTOCOL_MAJOR_VERSION = 12;
+
+    /**
+     * Whether stake (de)registration must use the deposit-carrying certificates {@code RegCert}/{@code UnregCert}
+     * (tags 7/8). Dijkstra removes {@code StakeRegistration}/{@code StakeDeregistration} (tags 0/1), but still accepts
+     * the Conway transaction form, so only the certificates change with the protocol version, not the era the
+     * transaction is written in.
+     *
+     * @param era            the era the transaction is built in; null is the default (Conway)
+     * @param protocolParams the protocol parameters the transaction is built with, or null
+     * @return true when the era is Dijkstra or later, or the protocol major version is 12 or later
+     */
+    static boolean requiresDepositCertificates(Era era, ProtocolParams protocolParams) {
+        if (era != null && era.compareTo(Era.Dijkstra) >= 0)
+            return true;
+        return protocolParams != null && protocolParams.getProtocolMajorVer() != null
+                && protocolParams.getProtocolMajorVer() >= DIJKSTRA_PROTOCOL_MAJOR_VERSION;
     }
 
     /**
