@@ -291,10 +291,10 @@ public class Tx extends AbstractTx<Tx> {
     /**
      * Register stake address. The key deposit is paid by the deposit payer (the sender by default).
      * <p>
-     * In Dijkstra (protocol version 12 or later, or {@code withSerializationEra(Era.Dijkstra)}) the certificate is
-     * {@code RegCert}, which needs a witness from the stake key: sign with it, e.g.
-     * {@code withSigner(SignerProviders.stakeKeySignerFrom(account))}, which also counts the witness in the fee. In
-     * Conway the certificate is {@code StakeRegistration}, which needs no witness. For a script stake credential use
+     * From protocol version 12 (Dijkstra) the certificate is {@code RegCert} instead of {@code StakeRegistration}.
+     * {@code RegCert} needs the stake key's signature: add {@code withSigner(SignerProviders.stakeKeySignerFrom(account))}.
+     * Its deposit is the current {@code keyDeposit}. On a network that reaches Dijkstra by configuration at an earlier
+     * protocol version, set {@code withSerializationEra(Era.Dijkstra)}. For a script stake credential use
      * {@link #registerStakeAddress(String, PlutusData)}.
      *
      * @param address address to register. Address should have delegation credential. So it should be a base address or stake address.
@@ -313,7 +313,7 @@ public class Tx extends AbstractTx<Tx> {
     }
 
     /**
-     * Register stake address
+     * Register stake address. See {@link #registerStakeAddress(String)}.
      *
      * @param address address to register. Address should have delegation credential. So it should be a base address or stake address.
      * @return Tx
@@ -326,6 +326,10 @@ public class Tx extends AbstractTx<Tx> {
 
     /**
      * De-register stake address. The key deposit will be refunded to the change address or fee payer if change address is not specified
+     * <p>
+     * From protocol version 12 (Dijkstra) the certificate is {@code UnregCert} instead of {@code StakeDeregistration}.
+     * The refund is the current {@code keyDeposit}. On a network that reaches Dijkstra by configuration at an earlier
+     * protocol version, set {@code withSerializationEra(Era.Dijkstra)}.
      *
      * @param address address to de-register. Address should have delegation credential. So it should be a base address or stake address.
      * @return Tx
@@ -337,7 +341,8 @@ public class Tx extends AbstractTx<Tx> {
     }
 
     /**
-     * De-register stake address. The key deposit will be refunded to the change address or fee payer if change address is not specified
+     * De-register stake address. The key deposit will be refunded to the change address or fee payer if change address is not specified.
+     * See {@link #deregisterStakeAddress(String)}.
      *
      * @param address address to de-register. Address should have delegation credential. So it should be a base address or stake address.
      * @return Tx
@@ -356,6 +361,7 @@ public class Tx extends AbstractTx<Tx> {
 
     /**
      * De-register stake address. The key deposit will be refunded to the refund address.
+     * See {@link #deregisterStakeAddress(String)}.
      *
      * @param address    address to de-register. Address should have delegation credential. So it should be a base address or stake address.
      * @param refundAddr refund address
@@ -369,6 +375,7 @@ public class Tx extends AbstractTx<Tx> {
 
     /**
      * De-register stake address. The key deposit will be refunded to the refund address.
+     * See {@link #deregisterStakeAddress(String)}.
      *
      * @param address    address to de-register. Address should have delegation credential. So it should be a base address or stake address.
      * @param refundAddr refund address
