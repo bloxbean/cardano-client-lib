@@ -210,7 +210,8 @@ class RawHeaderTest {
     /**
      * The Leios header hash (cardano-ledger {@code 40ab7c1582}, {@code SafeToHash} of {@code Leios/BlockHeader.hs}):
      * the header body's original bytes, then the raw KES signature, without the enclosing array or the signature's
-     * byte-string head. So an indefinite header array or a chunked signature hashes the same.
+     * byte-string head. So an indefinite header array or a chunked signature hashes the same. The chunked signature is
+     * CCL's lenient reading: the ledger accepts only a definite-length signature ({@code decodeBytesDefinite}).
      */
     @Test
     void aLeiosHeaderHashesItsBodyBytesAndItsRawSignature() {

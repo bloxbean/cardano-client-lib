@@ -625,6 +625,22 @@ class DijkstraModelTest {
         assertThat(mappers.get(0).readValue(withNOpt, ProtocolParamUpdate.class).getNOpt()).isEqualTo(500);
     }
 
+    /** Key 55's former name still reads from JSON, and its deprecated builder method and getter still work. */
+    @Test
+    @SuppressWarnings("removal")
+    void parameterFiftyFiveKeepsItsFormerName() throws Exception {
+        ProtocolParamUpdate read = new ObjectMapper().readValue("{\"refInputsCostPerMultiAssetPolicy\":7}",
+                ProtocolParamUpdate.class);
+        assertThat(read.getRefInputsCostPerMultiAssetByte()).isEqualTo(BigInteger.valueOf(7));
+
+        ProtocolParamUpdate built = ProtocolParamUpdate.builder().refInputsCostPerMultiAssetPolicy(BigInteger.TEN)
+                .build();
+        assertThat(built.getRefInputsCostPerMultiAssetByte()).isEqualTo(BigInteger.TEN);
+        assertThat(built.getRefInputsCostPerMultiAssetPolicy()).isEqualTo(BigInteger.TEN);
+        assertThat(JsonUtil.getPrettyJson(built)).contains("refInputsCostPerMultiAssetByte")
+                .doesNotContain("refInputsCostPerMultiAssetPolicy");
+    }
+
     // ---- version 12: records the ledger reads as definite or indefinite ----
 
     private static final String H28 = "581c" + KEY_A;

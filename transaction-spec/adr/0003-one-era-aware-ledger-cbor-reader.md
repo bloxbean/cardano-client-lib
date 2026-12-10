@@ -130,6 +130,8 @@ Out of scope:
 | cardano-cbor-dataset (r6) | `d4709b12`, as pinned for the report; CCL's gates move to `4fd977b2` in r7, whose Dijkstra files are the same (section 7.2). Its Dijkstra samples were generated with cardano-ledger `6176e413` (2026-09-01), before the block, header and several rules changed; D4a lists which rules are still valid at the pin |
 | Dijkstra test vectors (r6) | cardano-ledger `95b36905` and master `7827506b` goldens; ouroboros-consensus `69d53918` goldens (ledger `b21c518e`); pallas `4b76c2e8` `test_data/dijkstra-fixtures.md` (Musashi, `prototype-2026w36`, ledger `1587f21a`; rc-2026w42 transactions); gouroboros v0.217.1 (`3032c7c9`) test data (DijkstraNet, cardano-node 11.2.0; `rc-2026w41` devnet; Musashi); KleioScan API, fetched 2026-11-06. The fixture file records each item's source |
 
+> Re-pinned 2026-12-11 to ledger 4c43974d0e / dataset f8b238b4 (PR #767).
+
 Measurements from Yano's report on the CBOR stack, with the harness using the new writers: 42,215 of 42,675. Yano's
 strict reader alone rejects 31,679 of 31,761 invalid samples; CCL's decoders alone reject 19,132. `main` on CCL pre7
 published 39,561.
