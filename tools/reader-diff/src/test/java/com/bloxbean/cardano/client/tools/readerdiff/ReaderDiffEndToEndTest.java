@@ -160,6 +160,8 @@ class ReaderDiffEndToEndTest {
         sample(dataset.resolve("credential/invalid-zap-0"), "8200");
         sample(dataset.resolve("vote/manual-valid"), "00");
         sample(dataset.resolve("not_a_rule/valid"), "00");
+        // the directory name of transaction_input since cardano-cbor-dataset f7833369
+        sample(dataset.resolve("transaction-input/valid"), "825820" + "00".repeat(32) + "00");
 
         assertEquals(0, ReaderDiff.run(new String[]{"diff-dataset", "--old=" + base, "--new=" + base,
                 "--dataset=" + dataset, "--out=" + out, "--workers=2"}));
@@ -167,6 +169,7 @@ class ReaderDiffEndToEndTest {
         assertTrue(summary.contains("ccl:credential  valid  {A/A equal=1}"), summary);
         assertTrue(summary.contains("yaci:credential  valid  {A/A equal=1}"), summary);
         assertTrue(summary.contains("ccl:vote  valid  {A/A equal=1}"), summary);
+        assertTrue(summary.contains("ccl:transaction_input  valid  {A/A equal=1}"), summary);
         assertTrue(summary.contains("{not_a_rule=1}"), summary);
         assertFalse(summary.contains("A/R"), summary);
     }

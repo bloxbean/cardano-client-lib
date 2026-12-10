@@ -136,11 +136,13 @@ public final class ReaderDiff {
             try (Stream<Path> files = Files.walk(dataset)) {
                 samples = files.filter(f -> f.getFileName().toString().endsWith(".input.cbor")).sorted().toList();
             }
+            Map<String, String> rules = DatasetDecoders.rulesByDirectory(probes.keySet());
             Map<String, Long> unmapped = new TreeMap<>();
             try (Workers workers = new Workers(workers(options)); Progress ignored = new Progress(report)) {
                 for (Path sample : samples) {
                     Path relative = dataset.relativize(sample);
-                    String rule = relative.getName(0).toString();
+                    String directory = relative.getName(0).toString();
+                    String rule = rules.getOrDefault(directory, directory); // a dataset before f7833369 has the rule
                     List<String> decoders = Stream.of("ccl:" + rule, "yaci:" + rule).filter(probes::containsKey).toList();
                     if (decoders.isEmpty()) {
                         unmapped.merge(rule, 1L, Long::sum);

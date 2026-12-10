@@ -92,6 +92,7 @@ final class Checker {
         slot = hb.get(1).asLong();
         int hbSize = hb.size();
         // A 12-item Leios header hashes its body's bytes and its raw KES signature (cardano-ledger 40ab7c1582)
+        // It duplicates RawHeader.hash()'s rule: the independent check is a prev_hash link (DijkstraVectorsTest, w49)
         blockHash = HexUtil.encodeHexString(Blake2bUtil.blake2bHash256(hbSize == 12
                 ? concat(hb.bytes(), header.get(1).byteString()) : header.bytes()));
         byte[] headerBodyHash = hb.get(hbSize == 15 ? 8 : 7).byteString(); // TPraos 15 items, Praos 10
