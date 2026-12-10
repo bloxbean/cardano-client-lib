@@ -289,7 +289,13 @@ public class Tx extends AbstractTx<Tx> {
     }
 
     /**
-     * Register stake address
+     * Register stake address. The key deposit is paid by the deposit payer (the sender by default).
+     * <p>
+     * In Dijkstra (protocol version 12 or later, or {@code withSerializationEra(Era.Dijkstra)}) the certificate is
+     * {@code RegCert}, which needs a witness from the stake key: sign with it, e.g.
+     * {@code withSigner(SignerProviders.stakeKeySignerFrom(account))}, which also counts the witness in the fee. In
+     * Conway the certificate is {@code StakeRegistration}, which needs no witness. For a script stake credential use
+     * {@link #registerStakeAddress(String, PlutusData)}.
      *
      * @param address address to register. Address should have delegation credential. So it should be a base address or stake address.
      * @return Tx
@@ -1215,6 +1221,37 @@ public class Tx extends AbstractTx<Tx> {
     }
 
     // --- Script-Protected Stake Operations (with redeemer) ---
+
+    /**
+     * Register stake address with redeemer (for script-protected stake addresses). The certificate is {@code RegCert}
+     * (tag 7), carrying the key deposit, as it is the registration a script credential witnesses. Attach the
+     * certificate validator with {@link #attachCertificateValidator(PlutusScript)} or use a reference script.
+     *
+     * @param address  address to register
+     * @param redeemer redeemer
+     * @return Tx
+     */
+    public Tx registerStakeAddress(@NonNull String address, @NonNull PlutusData redeemer) {
+        if (intentions == null) intentions = new ArrayList<>();
+        intentions.add(StakeRegistrationIntent
+                .register(address)
+                .toBuilder()
+                .redeemer(redeemer)
+                .build());
+        return this;
+    }
+
+    /**
+     * Register stake address with redeemer (for script-protected stake addresses).
+     * See {@link #registerStakeAddress(String, PlutusData)}.
+     *
+     * @param address  address to register
+     * @param redeemer redeemer
+     * @return Tx
+     */
+    public Tx registerStakeAddress(@NonNull Address address, @NonNull PlutusData redeemer) {
+        return registerStakeAddress(address.toBech32(), redeemer);
+    }
 
     /**
      * De-register stake address with redeemer (for script-protected stake addresses).

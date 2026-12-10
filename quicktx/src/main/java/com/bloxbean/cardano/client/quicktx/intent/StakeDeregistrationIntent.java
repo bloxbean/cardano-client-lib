@@ -1,18 +1,15 @@
 package com.bloxbean.cardano.client.quicktx.intent;
 
-import com.bloxbean.cardano.client.address.Address;
 import com.bloxbean.cardano.client.function.TxBuilder;
 import com.bloxbean.cardano.client.function.TxOutputBuilder;
 import com.bloxbean.cardano.client.function.exception.TxBuildException;
 import com.bloxbean.cardano.client.quicktx.IntentContext;
 import com.bloxbean.cardano.client.quicktx.serialization.VariableResolver;
-import com.bloxbean.cardano.client.plutus.spec.ExUnits;
 import com.bloxbean.cardano.client.plutus.spec.PlutusData;
-import com.bloxbean.cardano.client.plutus.spec.Redeemer;
-import com.bloxbean.cardano.client.plutus.spec.RedeemerTag;
 import com.bloxbean.cardano.client.transaction.spec.cert.Certificate;
 import com.bloxbean.cardano.client.transaction.spec.cert.StakeCredential;
 import com.bloxbean.cardano.client.transaction.spec.cert.StakeDeregistration;
+import com.bloxbean.cardano.client.transaction.spec.cert.UnregCert;
 import com.bloxbean.cardano.client.util.HexUtil;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -24,11 +21,14 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigInteger;
-import java.util.ArrayList;
 
 /**
  * Intention for deregistering a stake address.
  * Captures the stake address to deregister and optional refund address.
+ * <p>
+ * In Conway (default) the certificate is {@code StakeDeregistration} (tag 1); in Dijkstra, which removes tag 1, it is
+ * {@code UnregCert} (tag 8) carrying the refund. The refund is the protocol parameters' current key deposit, so it must
+ * equal the deposit paid at registration. Both forms need a witness from the stake credential.
  */
 @Data
 @Builder(toBuilder = true)
@@ -160,48 +160,27 @@ public class StakeDeregistrationIntent implements TxIntent {
                 // Default refund to from address if not provided
                 String targetRefundAddr = (resolvedRefund != null && !resolvedRefund.isBlank()) ? resolvedRefund : from;
 
-                // Build StakeDeregistration certificate
-                Address addr = new Address(resolvedStake);
-                byte[] delegationHash = addr.getDelegationCredentialHash()
-                        .orElseThrow(() -> new TxBuildException("Invalid stake address. No delegation credential"));
+                StakeCredential stakeCredential = StakeCertificates.stakeCredential(resolvedStake);
 
-                StakeCredential stakeCredential;
-                if (addr.isStakeKeyHashInDelegationPart())
-                    stakeCredential = StakeCredential.fromKeyHash(delegationHash);
-                else if (addr.isScriptHashInDelegationPart())
-                    stakeCredential = StakeCredential.fromScriptHash(delegationHash);
-                else
-                    throw new TxBuildException("Unsupported delegation credential type in address");
+                // The refund is the current key deposit, in the certificate from Dijkstra (UnregCert, tag 8)
+                // and implicit before it (StakeDeregistration, tag 1).
+                BigInteger keyDeposit = DepositHelper.getDepositAmount(
+                    ctx.getProtocolParams(), DepositHelper.DepositType.STAKE_KEY_REGISTRATION);
 
-                if (txn.getBody().getCerts() == null) {
-                    txn.getBody().setCerts(new ArrayList<Certificate>());
-                }
-                txn.getBody().getCerts().add(new StakeDeregistration(stakeCredential));
+                Certificate cert = StakeCertificates.requiresDepositCertificates(ctx.getSerializationEra())
+                        ? new UnregCert(stakeCredential, keyDeposit)
+                        : new StakeDeregistration(stakeCredential);
+                int certIndex = StakeCertificates.addCertificate(txn, cert);
 
                 // If redeemer provided, add to witness set with Cert tag
                 PlutusData rdData = redeemer;
                 if (rdData == null && redeemerHex != null && !redeemerHex.isEmpty()) {
                     rdData = PlutusData.deserialize(HexUtil.decodeHexString(redeemerHex));
                 }
-                if (rdData != null) {
-                    if (txn.getWitnessSet() == null)
-                        txn.setWitnessSet(new com.bloxbean.cardano.client.transaction.spec.TransactionWitnessSet());
-                    int certIndex = txn.getBody().getCerts().size() - 1;
-                    Redeemer rd = Redeemer.builder()
-                            .tag(RedeemerTag.Cert)
-                            .data(rdData)
-                            .index(java.math.BigInteger.valueOf(certIndex))
-                            .exUnits(ExUnits.builder()
-                                    .mem(java.math.BigInteger.valueOf(10000))
-                                    .steps(java.math.BigInteger.valueOf(1000))
-                                    .build())
-                            .build();
-                    txn.getWitnessSet().getRedeemers().add(rd);
-                }
+                if (rdData != null)
+                    StakeCertificates.addCertRedeemer(txn, rdData, certIndex);
 
                 // Use helper to add deposit refund to refund address
-                BigInteger keyDeposit = DepositHelper.getDepositAmount(
-                    ctx.getProtocolParams(), DepositHelper.DepositType.STAKE_KEY_REGISTRATION);
                 DepositHelper.addRefundToOutputs(txn, targetRefundAddr, keyDeposit);
             } catch (Exception e) {
                 throw new TxBuildException("Failed to apply StakeDeregistrationIntention: " + e.getMessage(), e);
