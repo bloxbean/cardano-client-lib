@@ -1674,7 +1674,15 @@ public class QuickTxBuilder {
         }
 
         /**
-         * Set the serialization era for the transaction.
+         * Set the serialization era for the transaction. By default, Conway Era format is used for serialization, also
+         * when the protocol version is 12 (Dijkstra) or later: a Dijkstra node still accepts the Conway transaction form,
+         * which the ledger keeps for backwards compatibility.
+         * <p>
+         * Stake (de)registration uses {@code RegCert}/{@code UnregCert} (tags 7/8) instead of
+         * {@code StakeRegistration}/{@code StakeDeregistration} (tags 0/1), which Dijkstra removes, when the protocol
+         * version is 12 or later or this era is Dijkstra. A network that enters Dijkstra by configuration rather than by
+         * a protocol version update, such as a devnet with {@code TestDijkstraHardForkAtEpoch}, keeps an earlier
+         * protocol version (10 on the rc-2026w49 devnet): set {@code Era.Dijkstra} here to get tags 7/8 there.
          *
          * @param era The serialization era to set. By default, Conway Era format is used for serialization.
          * @return The TxContext object.
