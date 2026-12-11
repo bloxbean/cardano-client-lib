@@ -20,6 +20,8 @@ import com.bloxbean.cardano.client.transaction.raw.RawExUnits;
 import com.bloxbean.cardano.client.transaction.raw.RawNonce;
 import com.bloxbean.cardano.client.transaction.raw.RawProtocolParamUpdate;
 import com.bloxbean.cardano.client.transaction.util.RawModels;
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
@@ -267,12 +269,14 @@ public class ProtocolParamUpdate {
     private UnitInterval perasQuorumThresholdSafetyMargin; //54
 
     /**
-     * The fee per multi-asset policy id in reference inputs (key 55), written only in Dijkstra.
+     * The fee per byte of multi-asset overhead in reference inputs (key 55, {@code refInputsCostPerMultiAssetByte}),
+     * written only in Dijkstra. Read from JSON also under its former name, {@code refInputsCostPerMultiAssetPolicy}.
      * <p>
      * Experimental: Dijkstra is not final; this may change in any release.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    private BigInteger refInputsCostPerMultiAssetPolicy; //55
+    @JsonAlias("refInputsCostPerMultiAssetPolicy")
+    private BigInteger refInputsCostPerMultiAssetByte; //55
 
     /**
      * The fee per datum byte in reference inputs (key 56), written only in Dijkstra.
@@ -336,10 +340,30 @@ public class ProtocolParamUpdate {
     }
 
     /**
+     * @return key 55, as {@code getRefInputsCostPerMultiAssetByte()}
+     * @deprecated cardano-ledger renamed key 55 and made it a cost per byte; use
+     * {@code getRefInputsCostPerMultiAssetByte()}
+     */
+    @Deprecated(since = "0.8.0", forRemoval = true)
+    @JsonIgnore
+    public BigInteger getRefInputsCostPerMultiAssetPolicy() {
+        return refInputsCostPerMultiAssetByte;
+    }
+
+    /**
      * Existing callers keep their {@code Integer} methods, including with a {@code null} argument. The {@code ...Long}
      * methods take the whole range of the widened fields.
      */
     public static class ProtocolParamUpdateBuilder {
+        /**
+         * @deprecated cardano-ledger renamed key 55 and made it a cost per byte; use
+         * {@code refInputsCostPerMultiAssetByte(BigInteger)}
+         */
+        @Deprecated(since = "0.8.0", forRemoval = true)
+        public ProtocolParamUpdateBuilder refInputsCostPerMultiAssetPolicy(BigInteger cost) {
+            return refInputsCostPerMultiAssetByte(cost);
+        }
+
         public ProtocolParamUpdateBuilder maxBlockSize(Integer maxBlockSize) {
             this.maxBlockSize = toLongOrNull(maxBlockSize);
             return this;
@@ -552,7 +576,7 @@ public class ProtocolParamUpdate {
             putDijkstra(map, era, 52, "perasTargetCommitteeSize", perasTargetCommitteeSize);
             putDijkstra(map, era, 53, "perasBootstrapRound", perasBootstrapRound);
             putDijkstra(map, era, 54, "perasQuorumThresholdSafetyMargin", perasQuorumThresholdSafetyMargin);
-            putDijkstra(map, era, 55, "refInputsCostPerMultiAssetPolicy", refInputsCostPerMultiAssetPolicy);
+            putDijkstra(map, era, 55, "refInputsCostPerMultiAssetByte", refInputsCostPerMultiAssetByte);
             putDijkstra(map, era, 56, "refInputsCostPerDatumByte", refInputsCostPerDatumByte);
         } catch (Exception e) {
             throw new CborSerializationException("Serialization error", e);
@@ -678,7 +702,7 @@ public class ProtocolParamUpdate {
                 .perasBootstrapRound(raw.perasBootstrapRound().map(value -> Optional.ofNullable(toWord32(value)))
                         .orElse(null))
                 .perasQuorumThresholdSafetyMargin(raw.perasQuorumThresholdSafetyMargin().orElse(null))
-                .refInputsCostPerMultiAssetPolicy(raw.refInputsCostPerMultiAssetPolicy().orElse(null))
+                .refInputsCostPerMultiAssetByte(raw.refInputsCostPerMultiAssetByte().orElse(null))
                 .refInputsCostPerDatumByte(raw.refInputsCostPerDatumByte().orElse(null))
                 .build();
     }

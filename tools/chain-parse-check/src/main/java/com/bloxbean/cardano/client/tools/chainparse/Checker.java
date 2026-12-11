@@ -90,8 +90,11 @@ final class Checker {
         CborSpan hb = header.get(0);
         blockNo = hb.get(0).asLong();
         slot = hb.get(1).asLong();
-        blockHash = HexUtil.encodeHexString(Blake2bUtil.blake2bHash256(header.bytes()));
         int hbSize = hb.size();
+        // A 12-item Leios header hashes its body's bytes and its raw KES signature (cardano-ledger 40ab7c1582)
+        // It duplicates RawHeader.hash()'s rule: the independent check is a prev_hash link (DijkstraVectorsTest, w49)
+        blockHash = HexUtil.encodeHexString(Blake2bUtil.blake2bHash256(hbSize == 12
+                ? concat(hb.bytes(), header.get(1).byteString()) : header.bytes()));
         byte[] headerBodyHash = hb.get(hbSize == 15 ? 8 : 7).byteString(); // TPraos 15 items, Praos 10
         Era expected;
         try {
@@ -626,5 +629,11 @@ final class Checker {
 
     static String hex(byte[] b) {
         return HexUtil.encodeHexString(b);
+    }
+
+    private static byte[] concat(byte[] first, byte[] second) {
+        byte[] both = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, both, first.length, second.length);
+        return both;
     }
 }

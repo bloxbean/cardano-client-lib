@@ -85,7 +85,7 @@ jobs:
     name: CBOR conformance corpus
     runs-on: ubuntu-latest
     env:
-      CBOR_DATASET_REVISION: 4fd977b201f7426a2983161a702bb127c87973f7
+      CBOR_DATASET_REVISION: f8b238b45f1b9465e1c6bbf1212562f3e021dee7
     steps:
       - name: Checkout
         uses: actions/checkout@v4

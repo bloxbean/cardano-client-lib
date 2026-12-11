@@ -47,7 +47,8 @@ class RawHeaderTest {
     static final String FLAT_HEADER = "82" + "8f" + FLAT_ITEMS + BODY_SIGNATURE;
     static final String NESTED_HEADER = "82" + "8a" + NESTED_ITEMS + BODY_SIGNATURE;
     /** The 12-item Leios header of Dijkstra's CDDL: a Leios certificate in the body, an endorser block announced. */
-    static final String LEIOS_HEADER = "82" + "8c" + NESTED_ITEMS + "f5" + EB_ANNOUNCEMENT + BODY_SIGNATURE;
+    static final String LEIOS_BODY = "8c" + NESTED_ITEMS + "f5" + EB_ANNOUNCEMENT;
+    static final String LEIOS_HEADER = "82" + LEIOS_BODY + BODY_SIGNATURE;
 
     private static String bytes32(String value) {
         return "5820" + value.repeat(32);
@@ -118,11 +119,16 @@ class RawHeaderTest {
         RawEbReferencesAnnouncement announcement = leios.ebReferencesAnnouncement().orElseThrow();
         assertThat(hex(announcement.hash())).isEqualTo("ab".repeat(32));
         assertThat(announcement.size()).isEqualTo(1235);
-        assertThat(leios.hash()).isEqualTo(Blake2bUtil.blake2bHash256(decodeHexString(LEIOS_HEADER)));
+        assertThat(leios.hash()).isEqualTo(leiosHash(LEIOS_BODY, "f3f4"));
         assertThat(RawHeader.of(span(LEIOS_HEADER)).ebReferencesAnnouncement()).isPresent();
+
+        assertThat(leios.highestSupportedMajorVersion()).hasValue(9);
+        assertThat(leios.selfReportedSoftwareTag()).hasValue(1);
 
         RawHeader praos = RawHeader.of(span(NESTED_HEADER), Era.Dijkstra);
         assertNested(praos);
+        assertThat(praos.highestSupportedMajorVersion()).isEmpty();
+        assertThat(praos.selfReportedSoftwareTag()).isEmpty();
         assertThat(praos.leiosCertInBody()).isEmpty();
         assertThat(praos.ebReferencesAnnouncement()).isEmpty();
         assertThat(RawHeader.of(span(NESTED_HEADER)).leiosCertInBody()).isEmpty();
@@ -199,6 +205,35 @@ class RawHeaderTest {
         // the span of a block, so the hash does not take in what is around it
         CborSpan inBlock = BlockEnvelope.headerOf(decodeHexString("8207" + "85" + NESTED_HEADER + "fc"));
         assertThat(RawHeader.of(inBlock).hash()).isEqualTo(Blake2bUtil.blake2bHash256(decodeHexString(NESTED_HEADER)));
+    }
+
+    /**
+     * The Leios header hash (cardano-ledger {@code 40ab7c1582}, {@code SafeToHash} of {@code Leios/BlockHeader.hs}):
+     * the header body's original bytes, then the raw KES signature, without the enclosing array or the signature's
+     * byte-string head. So an indefinite header array or a chunked signature hashes the same. The chunked signature is
+     * CCL's lenient reading: the ledger accepts only a definite-length signature ({@code decodeBytesDefinite}).
+     */
+    @Test
+    void aLeiosHeaderHashesItsBodyBytesAndItsRawSignature() {
+        byte[] expected = leiosHash(LEIOS_BODY, "f3f4");
+        assertThat(RawHeader.of(span(LEIOS_HEADER), Era.Dijkstra).hash()).isEqualTo(expected)
+                .isNotEqualTo(Blake2bUtil.blake2bHash256(decodeHexString(LEIOS_HEADER)));
+        assertThat(RawHeader.of(span(LEIOS_HEADER)).hash()).isEqualTo(expected);
+        assertThat(RawHeader.of(span("9f" + LEIOS_BODY + BODY_SIGNATURE + "ff")).hash()).isEqualTo(expected);
+        assertThat(RawHeader.of(span("82" + LEIOS_BODY + "5f41f341f4ff")).hash()).isEqualTo(expected);
+
+        // the body is hashed as received, so a non-minimal item in it is another hash
+        String nonMinimal = LEIOS_BODY.replace(NUMBER, "1b" + "00000000" + "00047b4b");
+        assertThat(RawHeader.of(span("82" + nonMinimal + BODY_SIGNATURE)).hash())
+                .isEqualTo(leiosHash(nonMinimal, "f3f4")).isNotEqualTo(expected);
+
+        // the 10-item Dijkstra header of cardano-node 11.2 keeps the hash of the whole header
+        assertThat(RawHeader.of(span(NESTED_HEADER), Era.Dijkstra).hash())
+                .isEqualTo(Blake2bUtil.blake2bHash256(decodeHexString(NESTED_HEADER)));
+    }
+
+    private static byte[] leiosHash(String bodyHex, String rawSignatureHex) {
+        return Blake2bUtil.blake2bHash256(decodeHexString(bodyHex + rawSignatureHex));
     }
 
     /** ADR 0003 D8's correction: the same values in another encoding are another hash, of the bytes received. */

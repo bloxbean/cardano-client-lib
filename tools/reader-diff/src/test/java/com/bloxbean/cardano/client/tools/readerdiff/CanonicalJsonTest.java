@@ -85,13 +85,15 @@ class CanonicalJsonTest {
         Assumptions.assumeTrue(dataset != null, "no -Pdataset");
         new Probes();
         Map<String, Probes.Decoder> decoders = DatasetDecoders.all();
+        Map<String, String> rules = DatasetDecoders.rulesByDirectory(decoders.keySet());
         FieldCoverage coverage = new FieldCoverage();
         List<Path> samples;
         try (Stream<Path> files = Files.walk(Path.of(dataset))) {
             samples = files.filter(f -> f.getFileName().toString().endsWith(".input.cbor")).toList();
         }
         for (Path sample : samples) {
-            String rule = Path.of(dataset).relativize(sample).getName(0).toString();
+            String directory = Path.of(dataset).relativize(sample).getName(0).toString();
+            String rule = rules.getOrDefault(directory, directory);
             for (String name : List.of("ccl:" + rule, "yaci:" + rule)) {
                 if (!decoders.containsKey(name))
                     continue;

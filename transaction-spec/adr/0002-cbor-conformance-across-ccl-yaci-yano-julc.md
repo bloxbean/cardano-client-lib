@@ -71,6 +71,8 @@ same fix as the 3 inline datum samples below (D6.3), so they add work to G1's li
 | 2 | `auxiliary_data` | The dataset and the production decoder disagree | Source reading, section 1.4 | Q1 |
 | 1 | `certificate` | Pool retirement epoch at or above 2^63 fails on re-encoding (`PoolRetirement.java:52` reads it with `toLong`) | Stack trace | D4 |
 
+> Re-pinned 2026-12-11 to ledger 4c43974d0e / dataset f8b238b4 (PR #767).
+
 The rationals need no reduction in CCL: the dataset's normalization reduces them (vector `0012-tag-30-rational`,
 `CborNormalizer`), as Haskell's `n % d` does, in lowest terms with the sign on the numerator. Pin 4fd977b2 added
 rationals with a bignum or a negative part, and CCL needed a change for those (#749):
