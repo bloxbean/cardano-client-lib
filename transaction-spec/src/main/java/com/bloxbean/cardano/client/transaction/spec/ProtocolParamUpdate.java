@@ -340,9 +340,9 @@ public class ProtocolParamUpdate {
     }
 
     /**
-     * @return key 55, as {@link #getRefInputsCostPerMultiAssetByte()}
+     * @return key 55, as {@code getRefInputsCostPerMultiAssetByte()}
      * @deprecated cardano-ledger renamed key 55 and made it a cost per byte; use
-     * {@link #getRefInputsCostPerMultiAssetByte()}
+     * {@code getRefInputsCostPerMultiAssetByte()}
      */
     @Deprecated(since = "0.8.0", forRemoval = true)
     @JsonIgnore
@@ -357,7 +357,7 @@ public class ProtocolParamUpdate {
     public static class ProtocolParamUpdateBuilder {
         /**
          * @deprecated cardano-ledger renamed key 55 and made it a cost per byte; use
-         * {@link #refInputsCostPerMultiAssetByte(BigInteger)}
+         * {@code refInputsCostPerMultiAssetByte(BigInteger)}
          */
         @Deprecated(since = "0.8.0", forRemoval = true)
         public ProtocolParamUpdateBuilder refInputsCostPerMultiAssetPolicy(BigInteger cost) {
