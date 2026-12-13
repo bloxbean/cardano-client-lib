@@ -64,6 +64,11 @@ transaction:
 QuickTx uses this amount for the refund output and for the Dijkstra `UnregCert`. If you omit it,
 QuickTx assumes the current `keyDeposit` still matches the recorded deposit.
 
+Within a transaction, registrations and deregistrations must alternate for each stake credential.
+A base address and its reward address refer to the same credential. Changing the refund amount or
+certificate form cannot make two consecutive deregistrations or registrations valid. QuickTx also
+rejects identical stake registration or deregistration certificates anywhere in the transaction.
+
 ### Signer Registry & URI References
 
 QuickTx resolves senders, fee payers, collateral payers, and extra witnesses from URI-style references using a pluggable `SignerRegistry`. This keeps YAML free from secrets while letting the runtime decide how to sign:

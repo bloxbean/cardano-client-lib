@@ -92,6 +92,20 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
         return new QuickTxBuilder(utxoSupplier, () -> pp, transactionProcessor);
     }
 
+    private PlutusV3Script stakeValidator() {
+        return PlutusV3Script.builder()
+                .type("PlutusScriptV3")
+                .cborHex("49480100002221200101")
+                .build();
+    }
+
+    private StaticTransactionEvaluator stakeEvaluator() {
+        return new StaticTransactionEvaluator(List.of(ExUnits.builder()
+                .mem(BigInteger.valueOf(800))
+                .steps(BigInteger.valueOf(1000000))
+                .build()));
+    }
+
     // ---- registration ----
 
     @Test
@@ -204,10 +218,7 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
     @Test
     @SneakyThrows
     void registration_scriptCredential_withRedeemer_usesRegCertAndCertRedeemer() {
-        PlutusV3Script plutusScript = PlutusV3Script.builder()
-                .type("PlutusScriptV3")
-                .cborHex("49480100002221200101")
-                .build();
+        PlutusV3Script plutusScript = stakeValidator();
         String scriptStakeAddress = AddressProvider.getRewardAddress(plutusScript, Networks.testnet()).toBech32();
 
         for (ProtocolParams pp : List.of(conwayParams, dijkstraParams)) {
@@ -217,10 +228,7 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
 
             Transaction transaction = builder(pp).compose(tx)
                     .feePayer(address)
-                    .withTxEvaluator(new StaticTransactionEvaluator(List.of(ExUnits.builder()
-                            .mem(BigInteger.valueOf(800))
-                            .steps(BigInteger.valueOf(1000000))
-                            .build())))
+                    .withTxEvaluator(stakeEvaluator())
                     .build();
 
             RegCert cert = (RegCert) transaction.getBody().getCerts().get(0);
@@ -283,6 +291,21 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
     }
 
     @Test
+    @SneakyThrows
+    void registration_conway_rejectsBothCertificateFormsForOneScriptCredential() {
+        PlutusV3Script script = stakeValidator();
+        String stake = AddressProvider.getRewardAddress(script, Networks.testnet()).toBech32();
+        Tx tx = new Tx().from(address)
+                .registerStakeAddress(stake)
+                .registerStakeAddress(stake, BigIntPlutusData.of(1))
+                .attachCertificateValidator(script);
+
+        assertThatThrownBy(() -> builder(conwayParams).compose(tx).withTxEvaluator(stakeEvaluator()).build())
+                .isInstanceOf(TxBuildException.class)
+                .hasMessageContaining("Duplicate stake certificate");
+    }
+
+    @Test
     void deregistration_rejectsDuplicateCredentialAcrossBaseAndRewardAddresses() {
         Tx tx = new Tx().deregisterStakeAddress(address).deregisterStakeAddress(account.stakeAddress()).from(address);
 
@@ -294,6 +317,61 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
     }
 
     // ---- deregistration ----
+
+    @Test
+    void deregistration_rejectsDifferentRefundsForOneCredential() {
+        dijkstraParams.setKeyDeposit("3000000");
+        Tx tx = new Tx().from(address)
+                .deregisterStakeAddress(address, KEY_DEPOSIT)
+                .deregisterStakeAddress(account.stakeAddress());
+
+        assertThatThrownBy(() -> builder(dijkstraParams).compose(tx).build())
+                .isInstanceOf(TxBuildException.class)
+                .hasMessageContaining("Duplicate stake certificate");
+    }
+
+    @Test
+    void deregistration_ignoresInterveningRegistrationOfAnotherCredential() {
+        dijkstraParams.setKeyDeposit("3000000");
+        Tx tx = new Tx().from(address)
+                .deregisterStakeAddress(address, KEY_DEPOSIT)
+                .registerStakeAddress(new Account().stakeAddress())
+                .deregisterStakeAddress(account.stakeAddress());
+
+        assertThatThrownBy(() -> builder(dijkstraParams).compose(tx).build())
+                .isInstanceOf(TxBuildException.class)
+                .hasMessageContaining("Duplicate stake certificate");
+    }
+
+    @Test
+    void deregistration_allowsNewRefundAfterReregistration() {
+        dijkstraParams.setKeyDeposit("3000000");
+        Tx tx = new Tx().from(address)
+                .deregisterStakeAddress(address, KEY_DEPOSIT)
+                .registerStakeAddress(account.stakeAddress())
+                .deregisterStakeAddress(address);
+
+        Transaction transaction = builder(dijkstraParams).compose(tx).build();
+
+        var certs = transaction.getBody().getCerts();
+        assertThat(certs).hasSize(3);
+        assertThat(((UnregCert) certs.get(0)).getCoin()).isEqualTo(KEY_DEPOSIT);
+        assertThat(((RegCert) certs.get(1)).getCoin()).isEqualTo(adaToLovelace(3));
+        assertThat(((UnregCert) certs.get(2)).getCoin()).isEqualTo(adaToLovelace(3));
+        assertBalanced(transaction, KEY_DEPOSIT);
+    }
+
+    @Test
+    void deregistration_rejectsIdenticalCertificateEvenAfterReregistration() {
+        Tx tx = new Tx().from(address)
+                .deregisterStakeAddress(address)
+                .registerStakeAddress(address)
+                .deregisterStakeAddress(account.stakeAddress());
+
+        assertThatThrownBy(() -> builder(dijkstraParams).compose(tx).build())
+                .isInstanceOf(TxBuildException.class)
+                .hasMessageContaining("Duplicate stake certificate");
+    }
 
     @Test
     void deregistration_usesRecordedDepositAfterParameterChange() {

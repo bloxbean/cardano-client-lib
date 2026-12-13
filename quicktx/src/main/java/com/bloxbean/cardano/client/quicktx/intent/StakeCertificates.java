@@ -11,12 +11,15 @@ import com.bloxbean.cardano.client.spec.Era;
 import com.bloxbean.cardano.client.transaction.spec.Transaction;
 import com.bloxbean.cardano.client.transaction.spec.TransactionWitnessSet;
 import com.bloxbean.cardano.client.transaction.spec.cert.Certificate;
+import com.bloxbean.cardano.client.transaction.spec.cert.RegCert;
 import com.bloxbean.cardano.client.transaction.spec.cert.StakeCredential;
 import com.bloxbean.cardano.client.transaction.spec.cert.StakeDeregistration;
 import com.bloxbean.cardano.client.transaction.spec.cert.StakeRegistration;
+import com.bloxbean.cardano.client.transaction.spec.cert.UnregCert;
 import com.bloxbean.cardano.client.transaction.util.UniqueList;
 
 import java.math.BigInteger;
+import java.util.List;
 
 /**
  * Shared steps of the stake (de)registration intents: the stake credential of an address, the era rule for the
@@ -74,9 +77,42 @@ final class StakeCertificates {
             txn.getBody().setCerts(new UniqueList<>());
 
         var certs = txn.getBody().getCerts();
-        if (certs.stream().anyMatch(existing -> sameCertificate(existing, certificate)) || !certs.add(certificate))
+        if (repeatsLastOperation(certs, certificate)
+                || certs.stream().anyMatch(existing -> sameCertificate(existing, certificate))
+                || !certs.add(certificate))
             throw new TxBuildException("Duplicate stake certificate");
         return certs.size() - 1;
+    }
+
+    // Only the last operation for this credential determines whether it can register or deregister again.
+    // An identical certificate is still forbidden anywhere in the transaction.
+    private static boolean repeatsLastOperation(List<Certificate> certs, Certificate candidate) {
+        StakeCredential credential = registrationCredential(candidate);
+        if (credential == null)
+            return false;
+
+        for (int i = certs.size() - 1; i >= 0; i--) {
+            Certificate previous = certs.get(i);
+            if (credential.equals(registrationCredential(previous)))
+                return isRegistration(previous) == isRegistration(candidate);
+        }
+        return false;
+    }
+
+    private static StakeCredential registrationCredential(Certificate certificate) {
+        if (certificate instanceof StakeRegistration cert)
+            return cert.getStakeCredential();
+        if (certificate instanceof RegCert cert)
+            return cert.getStakeCredential();
+        if (certificate instanceof StakeDeregistration cert)
+            return cert.getStakeCredential();
+        if (certificate instanceof UnregCert cert)
+            return cert.getStakeCredential();
+        return null;
+    }
+
+    private static boolean isRegistration(Certificate certificate) {
+        return certificate instanceof StakeRegistration || certificate instanceof RegCert;
     }
 
     private static boolean sameCertificate(Certificate existing, Certificate candidate) {
