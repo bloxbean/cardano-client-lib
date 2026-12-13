@@ -106,5 +106,9 @@ public class ProtocolParams {
     //price per byte grows by from one tier to the next (parameter 37, refScriptCostMultiplier). Before Dijkstra they
     //are fixed at 25600 and 1.2; when null, fee calculation uses those values.
     private Integer refScriptCostStride;
+    /**
+     * Decimal multiplier supplied by the backend. A rounded decimal for a non-terminating ratio such as 4/3
+     * can produce a different fee from the ledger, even when the sum is rounded only once.
+     */
     private BigDecimal refScriptCostMultiplier;
 }

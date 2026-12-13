@@ -15,6 +15,7 @@ import java.math.BigDecimal;
 public class MinFeeReferenceScriptsDto {
     private int range;
     private BigDecimal base;
+    // Ogmios supplies a decimal, so the original numerator and denominator cannot be recovered reliably.
     private BigDecimal multiplier;
 
     /**

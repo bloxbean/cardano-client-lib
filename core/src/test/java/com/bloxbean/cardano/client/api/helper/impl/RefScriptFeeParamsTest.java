@@ -56,6 +56,15 @@ class RefScriptFeeParamsTest {
     }
 
     @Test
+    void roundsDownOnlyAfterSummingAllTiers() throws ApiException {
+        ProtocolParams pp = params(1, new BigDecimal("1.5"));
+        pp.setMinFeeRefScriptCostPerByte(BigDecimal.ONE);
+
+        // 1 + 1.5 + 2.25 + 3.375 = 8.125. Rounding each tier separately would give 7.
+        assertThat(service(pp).tierRefScriptFee(4)).isEqualTo(BigInteger.valueOf(8));
+    }
+
+    @Test
     void withOnlyOneParam_fallsBackForTheOther() throws ApiException {
         long size = 60_000;
         assertThat(service(params(10_000, null)).tierRefScriptFee(size))
