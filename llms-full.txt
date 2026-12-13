@@ -1,6 +1,6 @@
 # Cardano Client Lib — complete documentation
 
-Latest preview 0.8.0-pre7 (Java 17+) · Latest stable 0.7.3 (Java 11+) · Conway era · generated 2026-11-27
+Latest preview 0.8.0-pre7 (Java 17+) · Latest stable 0.7.3 (Java 11+) · Conway era · generated 2026-12-13
 Source: https://cardano-client.dev
 
 ---
@@ -2873,15 +2873,16 @@ TxResult result = new QuickTxBuilder(backendService)
 key** to accept it. Miss `stakeKeySignerFrom(...)` and the transaction is rejected at submission
 with a missing-witness error.
 
-Registration alone is the exception — a registration certificate does not need the stake key,
-only the payment key that pays the deposit. Deregistration and withdrawal do need it.
+For key-based registration alone, Conway requires only the payment key. From protocol version 12
+or when you select the Dijkstra era, QuickTx uses `RegCert`, which also requires the stake key.
+Deregistration and withdrawal require the stake key in both eras.
 :::
 
 ### Who signs what
 
 | Operation | Payment key | Stake key |
 |---|---|---|
-| `registerStakeAddress` | Yes | No |
+| `registerStakeAddress` | Yes | **Yes** for Dijkstra, no for Conway |
 | `delegateTo` | Yes (fees) | **Yes** |
 | `delegateVotingPowerTo` | Yes (fees) | **Yes** |
 | `withdraw` | Yes (fees) | **Yes** |
@@ -2966,6 +2967,11 @@ TxResult result = new QuickTxBuilder(backendService)
         .withSigner(SignerProviders.stakeKeySignerFrom(account))
         .completeAndWait();
 ```
+
+The refund must match the original deposit. QuickTx defaults to the current `keyDeposit`. If it has
+changed, pass the recorded amount in lovelace, for example
+`deregisterStakeAddress(account.baseAddress(), BigInteger.valueOf(2_000_000))` for a 2 ADA deposit.
+The equivalent TxPlan field is `refund_amount` on the `stake_deregistration` intent.
 
 Withdraw any outstanding rewards **first**. Deregistering with a non-zero reward balance is
 rejected.
