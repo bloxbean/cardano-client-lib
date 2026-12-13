@@ -1496,6 +1496,10 @@
           "parameterTypes": []
         },
         {
+          "name": "getRefundAmount",
+          "parameterTypes": []
+        },
+        {
           "name": "getStakeAddress",
           "parameterTypes": []
         },
@@ -1522,6 +1526,12 @@
           ]
         },
         {
+          "name": "setRefundAmount",
+          "parameterTypes": [
+            "java.math.BigInteger"
+          ]
+        },
+        {
           "name": "setStakeAddress",
           "parameterTypes": [
             "java.lang.String"
@@ -1538,12 +1548,32 @@
       "allDeclaredFields": true,
       "methods": [
         {
+          "name": "getRedeemer",
+          "parameterTypes": []
+        },
+        {
+          "name": "getRedeemerHex",
+          "parameterTypes": []
+        },
+        {
           "name": "getStakeAddress",
           "parameterTypes": []
         },
         {
           "name": "getType",
           "parameterTypes": []
+        },
+        {
+          "name": "setRedeemer",
+          "parameterTypes": [
+            "com.bloxbean.cardano.client.plutus.spec.PlutusData"
+          ]
+        },
+        {
+          "name": "setRedeemerHex",
+          "parameterTypes": [
+            "java.lang.String"
+          ]
         },
         {
           "name": "setStakeAddress",
