@@ -45,6 +45,7 @@ import com.bloxbean.cardano.client.transaction.spec.script.RequireGuard;
 import com.bloxbean.cardano.client.transaction.util.TransactionUtil;
 import com.bloxbean.cardano.client.util.HexUtil;
 import com.bloxbean.cardano.client.metadata.cbor.CBORMetadata;
+import com.bloxbean.cardano.client.transaction.raw.ProtocolParamField;
 import com.bloxbean.cardano.client.transaction.raw.RawCostModels;
 import com.bloxbean.cardano.client.transaction.spec.governance.actions.UpdateCommittee;
 import com.bloxbean.cardano.client.util.JsonUtil;
@@ -639,6 +640,12 @@ class DijkstraModelTest {
         assertThat(built.getRefInputsCostPerMultiAssetPolicy()).isEqualTo(BigInteger.TEN);
         assertThat(JsonUtil.getPrettyJson(built)).contains("refInputsCostPerMultiAssetByte")
                 .doesNotContain("refInputsCostPerMultiAssetPolicy");
+
+        // The enum keeps the former name as an alias, not as a second key 55 row
+        assertThat(ProtocolParamField.REF_INPUTS_COST_PER_MULTI_ASSET_POLICY)
+                .isSameAs(ProtocolParamField.REF_INPUTS_COST_PER_MULTI_ASSET_BYTE);
+        assertThat(Stream.of(ProtocolParamField.values()).filter(f -> f.name().startsWith("REF_INPUTS_COST_PER_MULTI")))
+                .containsExactly(ProtocolParamField.REF_INPUTS_COST_PER_MULTI_ASSET_BYTE);
     }
 
     // ---- version 12: records the ledger reads as definite or indefinite ----
