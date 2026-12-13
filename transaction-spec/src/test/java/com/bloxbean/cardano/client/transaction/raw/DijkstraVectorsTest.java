@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,7 +62,7 @@ class DijkstraVectorsTest {
         Map<String, Integer> kinds = new HashMap<>();
         for (Vector vector : vectors())
             kinds.merge(vector.kind(), 1, Integer::sum);
-        assertThat(kinds).containsEntry("block", 18).containsEntry("header", 2).containsEntry("mempool_tx", 13)
+        assertThat(kinds).containsEntry("block", 20).containsEntry("header", 2).containsEntry("mempool_tx", 13)
                 .containsEntry("block_tx", 4).containsEntry("leios_certificate", 3).containsEntry("eb_references", 3);
     }
 
@@ -76,14 +77,22 @@ class DijkstraVectorsTest {
             RawHeader header = block.rawHeader();
             JsonNode expected = vector.expected();
             String name = vector.name();
-            hashes.put(name, encodeHexString(header.hash()));
+            // A 10-item header hashes whole. The 12-item ones hash whole on the Leios prototypes before
+            // cardano-ledger 40ab7c1582, and their body and raw signature from it on (leiosHeaderHash: the
+            // rc-2026w49 vectors, and theRc2026w49BlocksHashTheBodyAndRawSignature).
+            byte[] wholeHeaderHash = Blake2bUtil.blake2bHash256(block.header().bytes());
+            byte[] networkHash = expected.path("leiosHeaderHash").asBoolean(false) ? header.hash() : wholeHeaderHash;
+            hashes.put(name, encodeHexString(networkHash));
 
             assertThat(block.era()).as(name).isEqualTo(Era.Dijkstra);
             assertThat(header.bodyHash()).as(name).isEqualTo(block.bodyHash());
             assertThat(header.bodySize()).as(name).isEqualTo(blockBody(vector.cbor()).length());
-            assertThat(header.hash()).as(name).isEqualTo(Blake2bUtil.blake2bHash256(block.header().bytes()));
+            if (expected.get("headerItems").asInt() == 10)
+                assertThat(header.hash()).as(name).isEqualTo(wholeHeaderHash);
+            else
+                assertThat(header.hash()).as(name).isEqualTo(leiosHeaderHash(block.header()));
             if (expected.has("blockHash"))
-                assertThat(encodeHexString(header.hash())).as(name).isEqualTo(expected.get("blockHash").asText());
+                assertThat(encodeHexString(networkHash)).as(name).isEqualTo(expected.get("blockHash").asText());
             if (expected.has("blockNumber"))
                 assertThat(header.blockNumber()).as(name).isEqualTo(expected.get("blockNumber").asLong());
             if (expected.has("slot"))
@@ -116,12 +125,52 @@ class DijkstraVectorsTest {
             assertTransactions(block, vector.cbor(), name);
             RawHeader.walk(block.header(), Era.Dijkstra, STRUCTURE);
         }
-        assertThat(withCertificate).isEqualTo(4);
-        // the rc-2026w41 certifying block's previous block is the announcing one
-        Vector certifying = vectors("block").stream().filter(v -> v.name().equals("rc-2026w41-certifying-block"))
-                .findFirst().orElseThrow();
-        assertThat(block(certifying.cbor()).rawHeader().prevHash().map(hash -> encodeHexString(hash)))
-                .contains(hashes.get(certifying.expected().get("prevIs").asText()));
+        assertThat(withCertificate).isEqualTo(6);
+        // a certifying block's previous block is the announcing one (rc-2026w41, rc-2026w49)
+        int linked = 0;
+        for (Vector certifying : vectors("block")) {
+            if (!certifying.expected().has("prevIs"))
+                continue;
+            assertThat(block(certifying.cbor()).rawHeader().prevHash().map(hash -> encodeHexString(hash)))
+                    .as(certifying.name()).contains(hashes.get(certifying.expected().get("prevIs").asText()));
+            linked++;
+        }
+        assertThat(linked).isEqualTo(2);
+    }
+
+    /**
+     * Two consecutive rc-2026w49 Musashi blocks, as served: the hash of 31395's header by cardano-ledger 40ab7c1582's
+     * rule (body, then raw KES signature) is the chain's hash of that block and 31396's prev_hash; the whole-header
+     * hash is neither.
+     */
+    @Test
+    void theRc2026w49BlocksHashTheBodyAndRawSignature() throws IOException {
+        Vector first = vector("rc-2026w49-block-31395");
+        Vector second = vector("rc-2026w49-block-31396");
+        RawBlock block = block(first.cbor());
+        byte[] hash = block.rawHeader().hash();
+
+        assertThat(block.rawHeader().bodySpan().size()).isEqualTo(12);
+        assertThat(encodeHexString(hash))
+                .isEqualTo("1f246918d375e967f7a6645e8c7d9905080dfbdb8706803fb26ad1b274c32afb");
+        assertThat(block(second.cbor()).rawHeader().prevHash().map(prev -> encodeHexString(prev)))
+                .contains(encodeHexString(hash));
+        assertThat(hash).isEqualTo(leiosHeaderHash(block.header()))
+                .isNotEqualTo(Blake2bUtil.blake2bHash256(block.header().bytes()));
+        assertThat(RawHeader.of(block.header()).hash()).isEqualTo(hash);
+    }
+
+    private static Vector vector(String name) throws IOException {
+        return vectors().stream().filter(v -> v.name().equals(name)).findFirst().orElseThrow();
+    }
+
+    // The Leios header hash: the header body's original bytes, then the raw KES signature.
+    private static byte[] leiosHeaderHash(CborSpan header) {
+        byte[] body = header.get(0).bytes();
+        byte[] signature = RawItems.bytes(header.get(1));
+        byte[] hashed = Arrays.copyOf(body, body.length + signature.length);
+        System.arraycopy(signature, 0, hashed, body.length, signature.length);
+        return Blake2bUtil.blake2bHash256(hashed);
     }
 
     // Each transaction as the block gives it, and as it was submitted.
@@ -210,7 +259,7 @@ class DijkstraVectorsTest {
             assertThatThrownBy(() -> RawHeader.of(header, Era.Conway)).isInstanceOf(CborRuntimeException.class);
             refused++;
         }
-        assertThat(refused).isEqualTo(18);
+        assertThat(refused).isEqualTo(20);
     }
 
     private static void assertHeaderLayout(RawHeader header, int items, String name) {

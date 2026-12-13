@@ -113,6 +113,7 @@ The exit code is 1 when there are differences. In `<dir>`:
 
 ```
 header.headerBody.blockHash expected=block-header-hash
+headerBody.blockHash expected=header-hash
 ```
 
 `[*]` in a path stands for any array index. A listed field is never dropped. Its differences are counted per path, and
@@ -122,8 +123,12 @@ of both sides:
 
 | Name | Applies to | Value |
 |---|---|---|
-| `block-header-hash` | `yaci-block`, `yaci:block` | Blake2b-256 of the header's bytes in the block |
-| `header-hash` | `yaci:header` | Blake2b-256 of the input |
+| `block-header-hash` | `yaci-block`, `yaci:block` | The block hash of the header in the block |
+| `header-hash` | `yaci:header` | The block hash of the input, a header |
+
+Both values follow the ledger's rule for the header's layout. For a 12-item Leios header body, the hash is Blake2b-256
+of the body's original bytes followed by the raw KES signature, without the enclosing array or the signature's
+byte-string head (cardano-ledger 40ab7c1582). For every other layout, it is Blake2b-256 of the whole header.
 
 The summary shows how many inputs match on each side. So a self-diff with the file also measures how many real headers
 Yaci's hash gets wrong today, which ADR 0003 D8 leaves open.

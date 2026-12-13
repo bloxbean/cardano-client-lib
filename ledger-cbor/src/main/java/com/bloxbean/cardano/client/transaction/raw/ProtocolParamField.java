@@ -88,8 +88,18 @@ public enum ProtocolParamField {
     PERAS_TARGET_COMMITTEE_SIZE(52, UINT16, Era.Dijkstra, null),
     PERAS_BOOTSTRAP_ROUND(53, OPTIONAL_UINT32, Era.Dijkstra, null),
     PERAS_QUORUM_THRESHOLD_SAFETY_MARGIN(54, UNIT_INTERVAL, Era.Dijkstra, null),
-    REF_INPUTS_COST_PER_MULTI_ASSET_POLICY(55, COIN, Era.Dijkstra, null),
+    REF_INPUTS_COST_PER_MULTI_ASSET_BYTE(55, COIN, Era.Dijkstra, null),
     REF_INPUTS_COST_PER_DATUM_BYTE(56, COIN, Era.Dijkstra, null);
+
+    /**
+     * Key 55 under its former name, for code compiled against it. An alias, not a constant of its own: {@code values()},
+     * {@code valueOf} and {@code switch} labels know only {@link #REF_INPUTS_COST_PER_MULTI_ASSET_BYTE}.
+     *
+     * @deprecated cardano-ledger renamed key 55 and made it a cost per byte; use
+     * {@link #REF_INPUTS_COST_PER_MULTI_ASSET_BYTE}
+     */
+    @Deprecated(since = "0.8.0", forRemoval = true)
+    public static final ProtocolParamField REF_INPUTS_COST_PER_MULTI_ASSET_POLICY = REF_INPUTS_COST_PER_MULTI_ASSET_BYTE;
 
     /** The {@code protocol_param_update} rule, a keyed record. */
     public static final RecordSpec RECORD;
