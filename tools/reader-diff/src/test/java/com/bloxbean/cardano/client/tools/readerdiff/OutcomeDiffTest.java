@@ -5,10 +5,14 @@ import com.bloxbean.cardano.client.transaction.raw.RawBlock;
 import com.bloxbean.cardano.client.transaction.spec.Transaction;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OutcomeDiffTest {
@@ -112,6 +116,63 @@ class OutcomeDiffTest {
                 allow);
         assertEquals(OutcomeDiff.EQUAL, noHeader.pair());
         assertEquals(null, noHeader.checks().getFirst().expected());
+    }
+
+    @Test
+    void expectsTheLedgersHashOfALeiosHeaderOnBothProbes() throws Exception {
+        // The chain's block hashes: 31396's prev_hash is 31395's hash
+        Map<Integer, String> chainHashes = Map.of(
+                31395, "1f246918d375e967f7a6645e8c7d9905080dfbdb8706803fb26ad1b274c32afb",
+                31396, "81556ebf6fa867f3aded3544db21b2fe19e41854f31fdf587b8831b6bf4d2266");
+        Allow allow = Allow.load(Path.of("d8-corrections.allow"));
+
+        for (Map.Entry<Integer, String> e : chainHashes.entrySet()) {
+            byte[] block = Fixtures.musashiW49(e.getKey());
+            byte[] header = Blocks.headerBytes(block);
+            String right = e.getValue();
+            String wholeHeader = HexFormat.of().formatHex(Blake2bUtil.blake2bHash256(header));
+
+            OutcomeDiff.Result blockRight = OutcomeDiff.compare("yaci-block", block, inBlock(right), inBlock(right),
+                    allow);
+            assertEquals(OutcomeDiff.EQUAL, blockRight.pair(), "block " + e.getKey());
+            assertEquals(right, blockRight.checks().getFirst().expected());
+            OutcomeDiff.Result blockWhole = OutcomeDiff.compare("yaci-block", block, inBlock(right),
+                    inBlock(wholeHeader), allow);
+            assertEquals(OutcomeDiff.EXPECTED_MISMATCH, blockWhole.pair(), "block " + e.getKey());
+
+            OutcomeDiff.Result headerRight = OutcomeDiff.compare("yaci:header", header, inHeader(right),
+                    inHeader(right), allow);
+            assertEquals(OutcomeDiff.EQUAL, headerRight.pair(), "header " + e.getKey());
+            assertEquals(right, headerRight.checks().getFirst().expected());
+            OutcomeDiff.Result headerWhole = OutcomeDiff.compare("yaci:header", header, inHeader(right),
+                    inHeader(wholeHeader), allow);
+            assertEquals(OutcomeDiff.EXPECTED_MISMATCH, headerWhole.pair(), "header " + e.getKey());
+        }
+    }
+
+    @Test
+    void expectsTheWholeHeaderHashBeforeLeios() throws Exception {
+        byte[] header = Blocks.headerBytes(Fixtures.block());
+        String wholeHeader = HexFormat.of().formatHex(Blake2bUtil.blake2bHash256(header));
+        Allow allow = Allow.load(Path.of("d8-corrections.allow"));
+
+        OutcomeDiff.Result result = OutcomeDiff.compare("yaci:header", header, inHeader(wholeHeader),
+                inHeader(wholeHeader), allow);
+        assertEquals(OutcomeDiff.EQUAL, result.pair());
+        assertEquals(wholeHeader, result.checks().getFirst().expected());
+
+        // Input that is not one CBOR item, a Leios header with a trailing byte here, keeps the hash of the whole input
+        byte[] leios = Blocks.headerBytes(Fixtures.musashiW49(31395));
+        byte[] trailing = Arrays.copyOf(leios, leios.length + 1);
+        assertSame(trailing, Blocks.hashedHeaderBytes(trailing));
+    }
+
+    private static String inBlock(String hash) {
+        return "A:{\"header\":{\"headerBody\":{\"blockHash\":\"" + hash + "\"}}}";
+    }
+
+    private static String inHeader(String hash) {
+        return "A:{\"headerBody\":{\"blockHash\":\"" + hash + "\"}}";
     }
 
     private static String blockHash(String hash) {
