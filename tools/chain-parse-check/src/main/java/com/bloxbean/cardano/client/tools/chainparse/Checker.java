@@ -68,6 +68,8 @@ final class Checker {
     long blockNo;
     String blockHash;
     String era;
+    // false in the unified layout (Dijkstra): a transaction as submitted carries no isValid flag, the block does
+    boolean flagInTxForm;
 
     Checker(State state, Issues issues, CostModels costModels, LongToIntFunction epochOfSlot) {
         this.state = state;
@@ -129,25 +131,45 @@ final class Checker {
         rawHeader(rb, headerBodyHash, bytes);
 
         // independent tx count alignment
-        List<CborSpan> bodies = blk.get(1).items();
-        int wits = blk.get(2).size();
-        int n = bodies.size();
-        if (rb.txCount() != n || wits != n)
-            issue("tx_count", null, "bodies " + n + " witnesses " + wits + " RawBlock " + rb.txCount(), null, null);
+        List<CborSpan> bodies = new ArrayList<>();
         Set<Long> auxKeys = new HashSet<>();
-        for (Map.Entry<CborSpan, CborSpan> e : blk.get(3).entries()) {
-            long k = e.getKey().asLong();
-            auxKeys.add(k);
-            if (k < 0 || k >= n)
-                issue("aux_index", null, "aux key " + k + " of " + n, null, null);
+        long[] own = null; // the invalid transactions read here, where the layout carries them
+        flagInTxForm = blk.size() != 2;
+        if (!flagInTxForm) {
+            // Dijkstra's unified layout: [header, [transactions, leios cert, peras cert]], each transaction
+            // [body, witnesses, aux / null, isValid]
+            List<CborSpan> txs = blk.get(1).get(0).items();
+            List<Long> inv = new ArrayList<>();
+            for (int i = 0; i < txs.size(); i++) {
+                CborSpan t = txs.get(i);
+                bodies.add(t.get(0));
+                if (!t.get(2).isNull())
+                    auxKeys.add((long) i);
+                if (!t.get(3).asBoolean())
+                    inv.add((long) i);
+            }
+            own = inv.stream().mapToLong(Long::longValue).toArray();
+            if (rb.txCount() != bodies.size())
+                issue("tx_count", null, "transactions " + bodies.size() + " RawBlock " + rb.txCount(), null, null);
+        } else {
+            bodies = blk.get(1).items();
+            int wits = blk.get(2).size();
+            if (rb.txCount() != bodies.size() || wits != bodies.size())
+                issue("tx_count", null, "bodies " + bodies.size() + " witnesses " + wits + " RawBlock "
+                        + rb.txCount(), null, null);
+            for (Map.Entry<CborSpan, CborSpan> e : blk.get(3).entries()) {
+                long k = e.getKey().asLong();
+                auxKeys.add(k);
+                if (k < 0 || k >= bodies.size())
+                    issue("aux_index", null, "aux key " + k + " of " + bodies.size(), null, null);
+            }
+            if (blk.size() == 5)
+                own = blk.get(4).items().stream().mapToLong(CborSpan::asLong).toArray();
         }
+        int n = bodies.size();
         int[] invalid = rb.invalidTxIndexes();
-        if (blk.size() == 5) {
-            List<CborSpan> inv = blk.get(4).items();
-            long[] own = inv.stream().mapToLong(CborSpan::asLong).toArray();
-            if (own.length != invalid.length || !Arrays.equals(own, Arrays.stream(invalid).asLongStream().toArray()))
-                issue("invalid_tx_indexes", null, "raw " + Arrays.toString(own) + " RawBlock " + Arrays.toString(invalid), null, null);
-        }
+        if (own != null && !Arrays.equals(own, Arrays.stream(invalid).asLongStream().toArray()))
+            issue("invalid_tx_indexes", null, "raw " + Arrays.toString(own) + " RawBlock " + Arrays.toString(invalid), null, null);
         state.inc(era, "txs", n);
         state.inc(era, "invalid_txs", invalid.length);
 
@@ -210,7 +232,7 @@ final class Checker {
             String tu = TransactionUtil.getTxHash(txBytes);
             if (!tu.equals(txHash)) c.issue("txid_transaction_util", "TransactionUtil " + tu);
             RawTx re = RawTx.of(txBytes);
-            if (!Arrays.equals(re.txId(), tx.txId()) || re.isValid() != tx.isValid())
+            if (!Arrays.equals(re.txId(), tx.txId()) || flagInTxForm && re.isValid() != tx.isValid())
                 c.issue("rawtx_reparse", "reparsed id " + hex(re.txId()) + " valid " + re.isValid() + " vs " + tx.isValid());
         } catch (Throwable t) {
             c.issue("rawtx_reparse_error", trace(t));
@@ -558,7 +580,8 @@ final class Checker {
                 b.getAuxiliaryDataHash() == null ? null : hex(b.getAuxiliaryDataHash()));
         eq(c, "script_data_hash", tx.bodyField(11).map(s -> hex(s.byteString())).orElse(null),
                 b.getScriptDataHash() == null ? null : hex(b.getScriptDataHash()));
-        eq(c, "is_valid", tx.isValid(), t.isValid());
+        if (flagInTxForm)
+            eq(c, "is_valid", tx.isValid(), t.isValid());
         eq(c, "aux_present", tx.auxData().isPresent(), t.getAuxiliaryData() != null);
         setEq(c, "vkey_witnesses", tx.witnessField(0), size(w.getVkeyWitnesses()));
         setEq(c, "native_scripts", tx.witnessField(1), size(w.getNativeScripts()));
