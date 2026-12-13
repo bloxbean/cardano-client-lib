@@ -1353,6 +1353,19 @@
             "boolean"
           ]
         },
+        "refund_amount": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/integerLike"
+            },
+            {
+              "$ref": "#/$defs/placeholder"
+            }
+          ]
+        },
         "stake_address": {
           "type": [
             "string",
@@ -1372,6 +1385,13 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "redeemer_hex": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
         "stake_address": {
           "type": [
             "string",

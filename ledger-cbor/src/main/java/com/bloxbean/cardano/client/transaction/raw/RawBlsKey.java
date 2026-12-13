@@ -4,8 +4,9 @@ import com.bloxbean.cardano.client.common.cbor.CborSpan;
 import com.bloxbean.cardano.client.exception.CborRuntimeException;
 
 /**
- * The BLS key of a Dijkstra pool registration, {@code [bls_pubkey : bytes .size 96, bls_possession_proof : bytes .size
- * 48]}. Lengths are not checked (ADR 0003 D5).
+ * The BLS key of a Dijkstra pool registration, {@code [bls_pubkey, bls_possession_proof]}: 96 and 48 bytes in
+ * cardano-ledger's CDDL, 192 and 96 bytes (uncompressed points) on the Leios release candidates (Musashi
+ * rc-2026w49). Lengths are not checked (ADR 0003 D5).
  * <p>
  * Experimental: Dijkstra is not final; this may change in any release.
  *

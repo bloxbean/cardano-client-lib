@@ -1,6 +1,7 @@
 package com.bloxbean.cardano.client.tools.readerdiff;
 
 import com.bloxbean.cardano.client.common.cbor.CborSpan;
+import com.bloxbean.cardano.client.exception.CborRuntimeException;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -10,6 +11,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -48,6 +50,34 @@ final class Blocks {
         CborSpan top = top(block);
         boolean envelope = top.size() == 2 && top.get(0).majorType() == 0;
         return (envelope ? top.get(1) : top).get(0).bytes();
+    }
+
+    /**
+     * The block hash of a header, by the ledger's rule for its layout, computed here independently of the readers it
+     * checks: for a 12-item Leios header body, of the body's original bytes followed by the raw KES signature, without
+     * the enclosing array or the signature's byte-string head (cardano-ledger 40ab7c1582); for any other layout, and
+     * for input that is not one CBOR item, of the whole input.
+     *
+     * @param header the original bytes of a header
+     * @return the bytes the block hash is the {@code blake2b256} of
+     */
+    static byte[] hashedHeaderBytes(byte[] header) {
+        CborSpan span;
+        try {
+            span = CborSpan.of(header);
+        } catch (CborRuntimeException notOneItem) {
+            return header;
+        }
+        if (span.majorType() != 4 || span.size() != 2)
+            return header;
+        CborSpan body = span.get(0);
+        if (body.majorType() != 4 || body.size() != 12)
+            return header;
+        byte[] bodyBytes = body.bytes();
+        byte[] signature = span.get(1).byteString();
+        byte[] hashed = Arrays.copyOf(bodyBytes, bodyBytes.length + signature.length);
+        System.arraycopy(signature, 0, hashed, bodyBytes.length, signature.length);
+        return hashed;
     }
 
     /** @return the slot of a Shelley-or-later block with its envelope */

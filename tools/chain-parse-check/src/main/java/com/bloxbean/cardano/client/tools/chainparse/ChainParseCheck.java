@@ -1,7 +1,7 @@
 package com.bloxbean.cardano.client.tools.chainparse;
 
 import com.bloxbean.cardano.client.common.cbor.CborSpan;
-import com.bloxbean.cardano.client.crypto.Blake2bUtil;
+import com.bloxbean.cardano.client.transaction.raw.RawHeader;
 import com.bloxbean.cardano.client.util.HexUtil;
 import com.bloxbean.cardano.yaci.core.common.Constants;
 import com.bloxbean.cardano.yaci.core.model.BlockHeader;
@@ -412,7 +412,7 @@ public final class ChainParseCheck {
             if (top.get(0).asLong() <= 1) return null;
             CborSpan header = top.get(1).get(0);
             long slot = header.get(0).get(1).asLong();
-            return new Point(slot, HexUtil.encodeHexString(Blake2bUtil.blake2bHash256(header.bytes())));
+            return new Point(slot, HexUtil.encodeHexString(RawHeader.of(header).hash()));
         } catch (Exception e) {
             return null;
         }

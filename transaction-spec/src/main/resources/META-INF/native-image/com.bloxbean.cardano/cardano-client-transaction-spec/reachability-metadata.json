@@ -572,6 +572,10 @@
           "parameterTypes": []
         },
         {
+          "name": "getRefInputsCostPerMultiAssetByte",
+          "parameterTypes": []
+        },
+        {
           "name": "getRefInputsCostPerMultiAssetPolicy",
           "parameterTypes": []
         },
