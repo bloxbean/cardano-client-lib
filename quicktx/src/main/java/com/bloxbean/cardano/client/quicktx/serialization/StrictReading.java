@@ -203,7 +203,8 @@ public final class StrictReading {
      * Rejects intents whose fields contradict each other in a way Jackson would resolve silently by key order: one
      * property set under two names, its canonical name and an alias (for example {@code collect_from} with both
      * {@code utxo_refs} and {@code refs}), and a pool intent whose {@code type} disagrees with {@code is_update} or
-     * {@code update}. Called on the resolved document tree by the strict readers.
+     * {@code update}. Also rejects {@code tx.from_wallet}, which no reader can materialize. Called on the resolved
+     * document tree by the strict readers.
      *
      * @param document a TxPlan document tree
      * @throws IllegalArgumentException naming the conflict
@@ -212,6 +213,10 @@ public final class StrictReading {
         if (document == null) return;
         for (JsonNode entry : document.path("transaction")) {
             JsonNode tx = entry.path("tx");
+            // A wallet cannot be named in a portable plan; say so instead of the generic unknown-field message.
+            if (tx.has("from_wallet"))
+                throw new IllegalArgumentException("tx.from_wallet is not supported; use from (an address) or from_ref"
+                        + " (resolved through the SignerRegistry)");
             for (String array : List.of("inputs", "intents", "scripts")) {
                 for (JsonNode intent : tx.path(array)) {
                     // Jackson also binds the list form [type, {...}], which would skip the checks below.

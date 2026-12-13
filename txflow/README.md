@@ -113,8 +113,8 @@ as a full schema for every programmatic `TxIntent`: some intent implementations 
 portable JSON/YAML entries. Treat the portable schema and codec as the source of truth for what can
 be authored in a document.
 
-The historical `tx.from_wallet` field is parsed for schema compatibility but is not materialized by
-the current QuickTx `TxPlan` projection. Compilation rejects it with
+The historical `tx.from_wallet` field is not part of the TxPlan schema and is not materialized by
+QuickTx; the standalone readers reject it too. Compilation rejects it with
 `TXFLOW_TRANSACTION_FROM_WALLET_UNSUPPORTED`; use `tx.from_ref` and an application resource resolver.
 Portable compilation also rejects fields unknown to the concrete QuickTx transaction or intent
 model with `TXFLOW_TRANSACTION_FIELD_UNKNOWN` and runs the intent's existing model validation before

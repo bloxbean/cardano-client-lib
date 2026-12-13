@@ -190,13 +190,6 @@
             "boolean"
           ]
         },
-        "from_wallet": {
-          "type": [
-            "string",
-            "number",
-            "boolean"
-          ]
-        },
         "change_address": {
           "type": [
             "string",

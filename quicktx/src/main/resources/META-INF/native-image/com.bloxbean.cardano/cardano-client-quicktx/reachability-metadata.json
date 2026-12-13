@@ -2180,10 +2180,6 @@
           "parameterTypes": []
         },
         {
-          "name": "getFromWallet",
-          "parameterTypes": []
-        },
-        {
           "name": "getInputs",
           "parameterTypes": []
         },
@@ -2221,12 +2217,6 @@
         },
         {
           "name": "setFromRef",
-          "parameterTypes": [
-            "java.lang.String"
-          ]
-        },
-        {
-          "name": "setFromWallet",
           "parameterTypes": [
             "java.lang.String"
           ]

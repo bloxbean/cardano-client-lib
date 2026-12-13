@@ -189,8 +189,8 @@ The ownership boundary is concrete:
   resulting transaction body. TxFlow owns step ordering, named outputs, execution, retry,
   confirmation, rollback, persistence, and recovery.
 
-The initial QuickTx schema retains the historical `tx.from_wallet` field, but the current `TxPlan`
-projection cannot materialize a wallet name safely. Compilation therefore rejects that field with
+The historical `tx.from_wallet` field isn't part of the TxPlan schema: a `TxPlan` can't materialize
+a wallet name safely, and the standalone readers reject it. Compilation also rejects that field with
 `TXFLOW_TRANSACTION_FROM_WALLET_UNSUPPORTED` before producing an execution fingerprint. Use a
 logical `from_ref` instead, resolved through QuickTx's `SignerRegistry` or the `.account(...)` builder
 call. The TxFlow catalog can describe it, but doesn't resolve it.

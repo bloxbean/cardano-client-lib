@@ -164,6 +164,44 @@ class TxPlanStrictReadingTest {
     }
 
     @Test
+    void fromWalletIsRejectedNotDropped() {
+        String yaml = "transaction:\n  - tx:\n      from_wallet: bob\n      intents:\n        - {type: payment, address: "
+                + RECEIVER + "}\n";
+        assertRejected(yaml, "from_wallet");
+        // Like other unknown keys outside intents, the lenient codec rejects it too.
+        assertThatThrownBy(() -> LENIENT.fromYaml(yaml)).hasStackTraceContaining("from_wallet");
+    }
+
+    @Test
+    void explicitNullsInsideVariableValuesAreRejectedLikeInlineOnes() {
+        String payment = """
+                variables:
+                  payment:
+                    type: payment
+                    address: %s
+                    amounts:
+                      - unit: lovelace
+                        quantity: %s
+                transaction:
+                  - tx:
+                      from: %s
+                      intents:
+                        - "${payment}"
+                """;
+        assertRejected(payment.formatted(RECEIVER, "null", SENDER), "quantity");
+
+        String context = "variables:\n  ctx: {fee_payer: " + SENDER + ", valid_to_slot: null}\ncontext: \"${ctx}\"\n"
+                + tx("intents", "{type: payment, address: " + RECEIVER + "}");
+        assertRejected(context, "valid_to_slot");
+
+        String valid = payment.formatted(RECEIVER, "25", SENDER);
+        for (Function<String, TxPlan> reader : List.<Function<String, TxPlan>>of(TxPlan::from, STRICT::fromYaml)) {
+            PaymentIntent read = (PaymentIntent) reader.apply(valid).getTxs().get(0).getIntentions().get(0);
+            assertThat(read.getAmounts()).extracting(Amount::getQuantity).containsExactly(BigInteger.valueOf(25));
+        }
+    }
+
+    @Test
     void emptyTransactionEntriesAndDocumentsAreRejectedNotCrashed() {
         for (TxPlanCodec codec : List.of(STRICT, LENIENT)) {
             assertThatThrownBy(() -> codec.fromYaml("transaction:\n  -\n")).isInstanceOf(RuntimeException.class)

@@ -1,5 +1,6 @@
 package com.bloxbean.cardano.client.quicktx.serialization;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -19,6 +20,12 @@ public class VariableResolver {
 
     private static final Pattern VARIABLE_PATTERN = Pattern.compile("\\$\\{([^}]+)\\}");
     private static final ObjectMapper MAPPER = YamlSerializer.getYamlMapper();
+    // Structural substitution keeps null entries of map and list values (the writer mapper drops them), so a
+    // variable holding {quantity: null} reaches strict binding exactly as the same mapping written inline would.
+    // Null properties of Java objects passed as runtime variables are still left out, as before.
+    private static final ObjectMapper TREE_MAPPER = YamlSerializer.getYamlMapper().copy()
+            .setDefaultPropertyInclusion(JsonInclude.Value.construct(
+                    JsonInclude.Include.NON_NULL, JsonInclude.Include.ALWAYS));
 
     /**
      * Resolve variables in the given template string.
@@ -95,7 +102,7 @@ public class VariableResolver {
             Object value = availableVariables.get(variableName);
             if (value == null)
                 throw new IllegalArgumentException("Variable not found: " + variableName + " at " + path);
-            return MAPPER.valueToTree(value);
+            return TREE_MAPPER.valueToTree(value);
         }
         try {
             return new TextNode(resolve(text, availableVariables));
