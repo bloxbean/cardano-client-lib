@@ -1,7 +1,6 @@
 package com.bloxbean.cardano.client.quicktx.intent;
 
 import com.bloxbean.cardano.client.function.TxBuilder;
-import com.bloxbean.cardano.client.function.TxOutputBuilder;
 import com.bloxbean.cardano.client.function.exception.TxBuildException;
 import com.bloxbean.cardano.client.quicktx.IntentContext;
 import com.bloxbean.cardano.client.quicktx.serialization.VariableResolver;
@@ -28,7 +27,8 @@ import java.math.BigInteger;
  * <p>
  * Before protocol version 12 (default) the certificate is {@code StakeDeregistration} (tag 1); from protocol version 12
  * (Dijkstra), which removes tag 1, or with the Dijkstra era set, it is {@code UnregCert} (tag 8) carrying the refund.
- * The refund is the protocol parameters' current key deposit, so it must equal the deposit paid at registration. Both forms need a witness from the stake credential.
+ * The refund must equal the deposit paid at registration. If omitted, it defaults to the current key deposit.
+ * Both forms need a witness from the stake credential.
  */
 @Data
 @Builder(toBuilder = true)
@@ -52,6 +52,10 @@ public class StakeDeregistrationIntent implements TxIntent {
     @JsonProperty("refund_address")
     private String refundAddress;
 
+    /** Deposit paid at registration, in lovelace. Defaults to the current key deposit. */
+    @JsonProperty("refund_amount")
+    private BigInteger refundAmount;
+
     /**
      * Optional redeemer for script-based deregistration (runtime object).
      */
@@ -64,16 +68,13 @@ public class StakeDeregistrationIntent implements TxIntent {
     @JsonProperty("redeemer_hex")
     private String redeemerHex;
 
+    public StakeDeregistrationIntent(String stakeAddress, String refundAddress, PlutusData redeemer, String redeemerHex) {
+        this(stakeAddress, refundAddress, null, redeemer, redeemerHex);
+    }
+
     @JsonProperty("redeemer_hex")
     public String getRedeemerHex() {
-        if (redeemer != null) {
-            try {
-                return redeemer.serializeToHex();
-            } catch (Exception e) {
-                // ignore and fall through
-            }
-        }
-        return redeemerHex;
+        return redeemer == null ? redeemerHex : redeemer.serializeToHex();
     }
 
     @Override
@@ -86,6 +87,9 @@ public class StakeDeregistrationIntent implements TxIntent {
         TxIntent.super.validate();
         if (stakeAddress == null || stakeAddress.isEmpty()) {
             throw new IllegalStateException("Stake address is required for stake deregistration");
+        }
+        if (refundAmount != null && refundAmount.signum() < 0) {
+            throw new IllegalStateException("Stake refund amount cannot be negative");
         }
         if (redeemerHex != null && !redeemerHex.isEmpty() && !redeemerHex.startsWith("${")) {
             try {
@@ -162,15 +166,13 @@ public class StakeDeregistrationIntent implements TxIntent {
 
                 StakeCredential stakeCredential = StakeCertificates.stakeCredential(resolvedStake);
 
-                // The refund is the current key deposit, in the certificate from Dijkstra (UnregCert, tag 8)
-                // and implicit before it (StakeDeregistration, tag 1).
-                BigInteger keyDeposit = DepositHelper.getDepositAmount(
-                    ctx.getProtocolParams(), DepositHelper.DepositType.STAKE_KEY_REGISTRATION);
+                BigInteger refund = refundAmount != null ? refundAmount : DepositHelper.getDepositAmount(
+                        ctx.getProtocolParams(), DepositHelper.DepositType.STAKE_KEY_REGISTRATION);
 
                 boolean depositCert = StakeCertificates.requiresDepositCertificates(ctx.getSerializationEra(),
                         ctx.getProtocolParams());
                 Certificate cert = depositCert
-                        ? new UnregCert(stakeCredential, keyDeposit)
+                        ? new UnregCert(stakeCredential, refund)
                         : new StakeDeregistration(stakeCredential);
                 int certIndex = StakeCertificates.addCertificate(txn, cert);
 
@@ -183,7 +185,7 @@ public class StakeDeregistrationIntent implements TxIntent {
                     StakeCertificates.addCertRedeemer(txn, rdData, certIndex);
 
                 // Use helper to add deposit refund to refund address
-                DepositHelper.addRefundToOutputs(txn, targetRefundAddr, keyDeposit);
+                DepositHelper.addRefundToOutputs(txn, targetRefundAddr, refund);
             } catch (Exception e) {
                 throw new TxBuildException("Failed to apply StakeDeregistrationIntention: " + e.getMessage(), e);
             }

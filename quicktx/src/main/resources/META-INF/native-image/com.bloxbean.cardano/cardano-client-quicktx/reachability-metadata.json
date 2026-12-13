@@ -1496,6 +1496,10 @@
           "parameterTypes": []
         },
         {
+          "name": "getRefundAmount",
+          "parameterTypes": []
+        },
+        {
           "name": "getStakeAddress",
           "parameterTypes": []
         },
@@ -1519,6 +1523,12 @@
           "name": "setRefundAddress",
           "parameterTypes": [
             "java.lang.String"
+          ]
+        },
+        {
+          "name": "setRefundAmount",
+          "parameterTypes": [
+            "java.math.BigInteger"
           ]
         },
         {

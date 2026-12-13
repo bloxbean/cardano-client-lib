@@ -70,14 +70,7 @@ public class StakeRegistrationIntent implements TxIntent {
 
     @JsonProperty("redeemer_hex")
     public String getRedeemerHex() {
-        if (redeemer != null) {
-            try {
-                return redeemer.serializeToHex();
-            } catch (Exception e) {
-                // ignore and fall through
-            }
-        }
-        return redeemerHex;
+        return redeemer == null ? redeemerHex : redeemer.serializeToHex();
     }
 
     @Override

@@ -14,9 +14,11 @@ import com.bloxbean.cardano.client.api.model.Utxo;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
 import com.bloxbean.cardano.client.common.model.Networks;
 import com.bloxbean.cardano.client.crypto.Blake2bUtil;
+import com.bloxbean.cardano.client.function.exception.TxBuildException;
 import com.bloxbean.cardano.client.function.helper.SignerProviders;
 import com.bloxbean.cardano.client.plutus.spec.BigIntPlutusData;
 import com.bloxbean.cardano.client.plutus.spec.ExUnits;
+import com.bloxbean.cardano.client.plutus.spec.PlutusData;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
 import com.bloxbean.cardano.client.plutus.spec.RedeemerTag;
 import com.bloxbean.cardano.client.quicktx.intent.StakeRegistrationIntent;
@@ -25,7 +27,10 @@ import com.bloxbean.cardano.client.spec.Era;
 import com.bloxbean.cardano.client.transaction.spec.Transaction;
 import com.bloxbean.cardano.client.transaction.spec.TransactionInput;
 import com.bloxbean.cardano.client.transaction.spec.TransactionOutput;
-import com.bloxbean.cardano.client.transaction.spec.cert.*;
+import com.bloxbean.cardano.client.transaction.spec.cert.RegCert;
+import com.bloxbean.cardano.client.transaction.spec.cert.StakeDeregistration;
+import com.bloxbean.cardano.client.transaction.spec.cert.StakeRegistration;
+import com.bloxbean.cardano.client.transaction.spec.cert.UnregCert;
 import lombok.SneakyThrows;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,7 +43,9 @@ import java.util.List;
 import static com.bloxbean.cardano.client.common.ADAConversionUtil.adaToLovelace;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 
 /**
@@ -252,7 +259,82 @@ class DijkstraStakeCertTest extends QuickTxBaseTest {
                 .doesNotContain("redeemer_hex");
     }
 
+    @Test
+    void txPlan_rejectsUnencodableStakeRedeemers() {
+        PlutusData broken = () -> {
+            throw new IllegalStateException("Cannot encode redeemer");
+        };
+        for (Tx tx : List.of(new Tx().registerStakeAddress(address, broken),
+                new Tx().deregisterStakeAddress(address, broken))) {
+            TxPlan plan = TxPlan.from(tx);
+            assertThatThrownBy(plan::toYaml).hasRootCauseMessage("Cannot encode redeemer");
+        }
+    }
+
+    @Test
+    void registration_rejectsDuplicateCredentialAcrossBaseAndRewardAddresses() {
+        Tx tx = new Tx().registerStakeAddress(address).registerStakeAddress(account.stakeAddress()).from(address);
+
+        for (ProtocolParams pp : List.of(conwayParams, dijkstraParams)) {
+            assertThatThrownBy(() -> builder(pp).compose(tx).build())
+                    .isInstanceOf(TxBuildException.class)
+                    .hasMessageContaining("Duplicate stake certificate");
+        }
+    }
+
+    @Test
+    void deregistration_rejectsDuplicateCredentialAcrossBaseAndRewardAddresses() {
+        Tx tx = new Tx().deregisterStakeAddress(address).deregisterStakeAddress(account.stakeAddress()).from(address);
+
+        for (ProtocolParams pp : List.of(conwayParams, dijkstraParams)) {
+            assertThatThrownBy(() -> builder(pp).compose(tx).build())
+                    .isInstanceOf(TxBuildException.class)
+                    .hasMessageContaining("Duplicate stake certificate");
+        }
+    }
+
     // ---- deregistration ----
+
+    @Test
+    void deregistration_usesRecordedDepositAfterParameterChange() {
+        dijkstraParams.setKeyDeposit("3000000");
+        Tx tx = new Tx().deregisterStakeAddress(address, KEY_DEPOSIT).from(address);
+
+        Transaction transaction = builder(dijkstraParams).compose(tx).build();
+
+        assertThat(((UnregCert) transaction.getBody().getCerts().get(0)).getCoin()).isEqualTo(KEY_DEPOSIT);
+        assertBalanced(transaction, KEY_DEPOSIT);
+    }
+
+    @Test
+    void deregistration_roundTripsRecordedDepositAndRefundAddressThroughYaml() {
+        String recipient = new Account().baseAddress();
+        Tx tx = new Tx().deregisterStakeAddress(address, recipient, KEY_DEPOSIT).from(address);
+        String yaml = TxPlan.from(tx).toYaml();
+        assertThat(yaml).contains("refund_amount: 2000000");
+        assertThat(TxPlan.from(new Tx().deregisterStakeAddress(address)).toYaml()).doesNotContain("refund_amount");
+
+        for (ProtocolParams pp : List.of(conwayParams, dijkstraParams)) {
+            pp.setKeyDeposit("3000000");
+            Transaction transaction = builder(pp).compose(TxPlan.from(yaml)).build();
+
+            assertThat(transaction.getBody().getOutputs())
+                    .filteredOn(output -> recipient.equals(output.getAddress()))
+                    .singleElement().satisfies(output -> assertThat(output.getValue().getCoin()).isEqualTo(KEY_DEPOSIT));
+            assertBalanced(transaction, KEY_DEPOSIT);
+            if (pp == dijkstraParams)
+                assertThat(((UnregCert) transaction.getBody().getCerts().get(0)).getCoin()).isEqualTo(KEY_DEPOSIT);
+        }
+    }
+
+    @Test
+    void deregistration_rejectsNegativeRefund() {
+        Tx tx = new Tx().deregisterStakeAddress(address, BigInteger.valueOf(-1)).from(address);
+
+        assertThatThrownBy(() -> builder(dijkstraParams).compose(tx).build())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Stake refund amount cannot be negative");
+    }
 
     @Test
     void deregistration_conway_usesStakeDeregistration() {

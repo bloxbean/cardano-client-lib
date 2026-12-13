@@ -12,9 +12,11 @@ import com.bloxbean.cardano.client.transaction.spec.Transaction;
 import com.bloxbean.cardano.client.transaction.spec.TransactionWitnessSet;
 import com.bloxbean.cardano.client.transaction.spec.cert.Certificate;
 import com.bloxbean.cardano.client.transaction.spec.cert.StakeCredential;
+import com.bloxbean.cardano.client.transaction.spec.cert.StakeDeregistration;
+import com.bloxbean.cardano.client.transaction.spec.cert.StakeRegistration;
+import com.bloxbean.cardano.client.transaction.util.UniqueList;
 
 import java.math.BigInteger;
-import java.util.ArrayList;
 
 /**
  * Shared steps of the stake (de)registration intents: the stake credential of an address, the era rule for the
@@ -69,9 +71,21 @@ final class StakeCertificates {
      */
     static int addCertificate(Transaction txn, Certificate certificate) {
         if (txn.getBody().getCerts() == null)
-            txn.getBody().setCerts(new ArrayList<>());
-        txn.getBody().getCerts().add(certificate);
-        return txn.getBody().getCerts().size() - 1;
+            txn.getBody().setCerts(new UniqueList<>());
+
+        var certs = txn.getBody().getCerts();
+        if (certs.stream().anyMatch(existing -> sameCertificate(existing, certificate)) || !certs.add(certificate))
+            throw new TxBuildException("Duplicate stake certificate");
+        return certs.size() - 1;
+    }
+
+    private static boolean sameCertificate(Certificate existing, Certificate candidate) {
+        // The legacy tag 0 and 1 models use identity equality, even for the same stake credential.
+        if (existing instanceof StakeRegistration a && candidate instanceof StakeRegistration b)
+            return a.getStakeCredential().equals(b.getStakeCredential());
+        if (existing instanceof StakeDeregistration a && candidate instanceof StakeDeregistration b)
+            return a.getStakeCredential().equals(b.getStakeCredential());
+        return existing.equals(candidate);
     }
 
     /**

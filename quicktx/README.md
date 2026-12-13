@@ -37,6 +37,33 @@ TxResult result = builder
     .completeAndWait();
 ```
 
+### Stake deposit refunds
+
+When deregistering a stake address, supply the deposit paid at registration in lovelace if the network's
+`keyDeposit` has changed. For example, if the original deposit was 2 ADA and the current deposit is 3 ADA,
+pass 2,000,000 lovelace.
+
+```java
+Tx tx = new Tx()
+    .deregisterStakeAddress(account.stakeAddress(), BigInteger.valueOf(2_000_000))
+    .from(account.baseAddress());
+```
+
+In a TxPlan, set `refund_amount` on the `stake_deregistration` intent.
+
+```yaml
+transaction:
+  - tx:
+      from: addr_test1_sender
+      intents:
+        - type: stake_deregistration
+          stake_address: stake_test1_stake
+          refund_amount: 2000000
+```
+
+QuickTx uses this amount for the refund output and for the Dijkstra `UnregCert`. If you omit it,
+QuickTx assumes the current `keyDeposit` still matches the recorded deposit.
+
 ### Signer Registry & URI References
 
 QuickTx resolves senders, fee payers, collateral payers, and extra witnesses from URI-style references using a pluggable `SignerRegistry`. This keeps YAML free from secrets while letting the runtime decide how to sign:

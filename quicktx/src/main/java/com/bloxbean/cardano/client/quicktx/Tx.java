@@ -328,16 +328,41 @@ public class Tx extends AbstractTx<Tx> {
      * De-register stake address. The key deposit will be refunded to the change address or fee payer if change address is not specified
      * <p>
      * From protocol version 12 (Dijkstra) the certificate is {@code UnregCert} instead of {@code StakeDeregistration}.
-     * The refund is the current {@code keyDeposit}. On a network that reaches Dijkstra by configuration at an earlier
-     * protocol version, set {@code withSerializationEra(Era.Dijkstra)}.
+     * On a network that reaches Dijkstra by configuration at an earlier protocol version, set
+     * {@code withSerializationEra(Era.Dijkstra)}.
+     * <p>
+     * The default refund assumes the current {@code keyDeposit} equals the deposit paid at registration.
+     * If it has changed, use {@link #deregisterStakeAddress(String, BigInteger)} to supply the recorded amount.
      *
      * @param address address to de-register. Address should have delegation credential. So it should be a base address or stake address.
      * @return Tx
      */
     public Tx deregisterStakeAddress(@NonNull String address) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent.deregister(address));
-        return this;
+        return deregisterStakeAddress(address, null, null, null);
+    }
+
+    /**
+     * Deregister a stake credential and refund the deposit paid at registration.
+     * QuickTx uses this amount to balance the transaction and, from Dijkstra, in the {@code UnregCert}.
+     *
+     * @param address base or stake address
+     * @param refundAmount deposit paid at registration in lovelace
+     * @return Tx
+     */
+    public Tx deregisterStakeAddress(@NonNull String address, @NonNull BigInteger refundAmount) {
+        return deregisterStakeAddress(address, null, null, refundAmount);
+    }
+
+    /**
+     * Deregister a stake credential and send its recorded deposit to a specific address.
+     *
+     * @param address base or stake address
+     * @param refundAddr refund address
+     * @param refundAmount deposit paid at registration in lovelace
+     * @return Tx
+     */
+    public Tx deregisterStakeAddress(@NonNull String address, @NonNull String refundAddr, @NonNull BigInteger refundAmount) {
+        return deregisterStakeAddress(address, null, refundAddr, refundAmount);
     }
 
     /**
@@ -348,15 +373,11 @@ public class Tx extends AbstractTx<Tx> {
      * @return Tx
      */
     public Tx deregisterStakeAddress(@NonNull Address address) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent.deregister(address.toBech32()));
-        return this;
+        return deregisterStakeAddress(address.toBech32());
     }
 
     public Tx deregisterStakeAddress(@NonNull Wallet wallet) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent.deregister(wallet.getStakeAddress()));
-        return this;
+        return deregisterStakeAddress(wallet.getStakeAddress());
     }
 
     /**
@@ -368,9 +389,7 @@ public class Tx extends AbstractTx<Tx> {
      * @return T
      */
     public Tx deregisterStakeAddress(@NonNull String address, @NonNull String refundAddr) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent.deregister(address, refundAddr));
-        return this;
+        return deregisterStakeAddress(address, null, refundAddr, null);
     }
 
     /**
@@ -382,9 +401,7 @@ public class Tx extends AbstractTx<Tx> {
      * @return T
      */
     public Tx deregisterStakeAddress(@NonNull Address address, @NonNull String refundAddr) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent.deregister(address.toBech32(), refundAddr));
-        return this;
+        return deregisterStakeAddress(address.toBech32(), refundAddr);
     }
 
     /**
@@ -1268,13 +1285,7 @@ public class Tx extends AbstractTx<Tx> {
      * @return Tx
      */
     public Tx deregisterStakeAddress(@NonNull String address, PlutusData redeemer) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent
-                .deregister(address)
-                .toBuilder()
-                .redeemer(redeemer)
-                .build());
-        return this;
+        return deregisterStakeAddress(address, redeemer, null, null);
     }
 
     /**
@@ -1285,13 +1296,7 @@ public class Tx extends AbstractTx<Tx> {
      * @return Tx
      */
     public Tx deregisterStakeAddress(@NonNull Address address, PlutusData redeemer) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent
-                .deregister(address.toBech32())
-                .toBuilder()
-                .redeemer(redeemer)
-                .build());
-        return this;
+        return deregisterStakeAddress(address.toBech32(), redeemer);
     }
 
     /**
@@ -1303,10 +1308,25 @@ public class Tx extends AbstractTx<Tx> {
      * @return Tx
      */
     public Tx deregisterStakeAddress(@NonNull String address, PlutusData redeemer, String refundAddr) {
+        return deregisterStakeAddress(address, redeemer, refundAddr, null);
+    }
+
+    /**
+     * Deregister a stake credential with an optional script redeemer and recorded deposit.
+     *
+     * @param address base or stake address
+     * @param redeemer script redeemer, or null for a key credential
+     * @param refundAddr refund address, or null to use the sender
+     * @param refundAmount deposit paid at registration in lovelace, or null to use the current key deposit
+     * @return Tx
+     */
+    public Tx deregisterStakeAddress(@NonNull String address, PlutusData redeemer, String refundAddr,
+                                     BigInteger refundAmount) {
         if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent
-                .deregister(address, refundAddr)
-                .toBuilder()
+        intentions.add(StakeDeregistrationIntent.builder()
+                .stakeAddress(address)
+                .refundAddress(refundAddr)
+                .refundAmount(refundAmount)
                 .redeemer(redeemer)
                 .build());
         return this;
