@@ -1,6 +1,10 @@
 package com.bloxbean.cardano.client.txflow.stream;
 
+import com.bloxbean.cardano.client.api.exception.ApiException;
 import com.bloxbean.cardano.client.api.model.Amount;
+import com.bloxbean.cardano.client.api.model.Result;
+import com.bloxbean.cardano.client.backend.api.TransactionService;
+import com.bloxbean.cardano.client.backend.model.TransactionContent;
 import com.bloxbean.cardano.client.quicktx.Tx;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlan;
 import com.bloxbean.cardano.client.txflow.exec.FlowExecutionResult;
@@ -21,6 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class TxFlowStreamAwaitResolutionTest {
     private static final String SENDER = "addr_test1vpqsender";
@@ -42,6 +49,74 @@ class TxFlowStreamAwaitResolutionTest {
             assertEquals("tx-uncertain", uncertain.result().transactionHash());
             assertEquals(1, gateway.started.size());
         }
+    }
+
+    @Test
+    void backendCanConfirmOnlyTheOriginalValidTransactionAfterUncertainty() throws Exception {
+        StubEngineGateway gateway = new StubEngineGateway();
+        TransactionService service = mock(TransactionService.class);
+        String hash = "ab".repeat(32);
+        when(service.getTransaction(hash))
+                .thenThrow(new ApiException("unavailable"))
+                .thenAnswer(ignored -> Result.error("not indexed"))
+                .thenReturn(inclusion("cd".repeat(32), true, 10L))
+                .thenReturn(inclusion(hash, true, null))
+                .thenReturn(inclusion(hash, false, 10L))
+                .thenReturn(inclusion(hash, null, 10L))
+                .thenReturn(inclusion(hash, true, 10L));
+        try (TxFlowStream stream = builder(gateway).confirmationService(service).open()) {
+            TxStreamReceipt receipt = stream.submit("pay-1", plan());
+            driveRecoveryRequired(gateway, hash);
+            assertThrows(TxStreamUncertainException.class, receipt::awaitConfirmed);
+            verifyNoInteractions(service);
+            for (int i = 0; i < 6; i++) {
+                assertEquals(TxStreamItemStatus.RECOVERY_REQUIRED,
+                        stream.reconcile("pay-1").orElseThrow().status());
+            }
+            TxStreamItemResult result = stream.awaitResolution("pay-1",
+                    Duration.ofSeconds(1), Duration.ofMillis(5));
+            assertEquals(TxStreamItemStatus.CONFIRMED, result.status());
+            assertEquals(hash, result.transactionHash());
+            assertSame(result, receipt.current());
+            assertEquals(1, stream.stats().confirmedItemCount());
+            assertEquals(1, gateway.started.size());
+        }
+    }
+
+    @Test
+    void backendIsNeverQueriedWithoutAKnownTransactionHash() {
+        StubEngineGateway gateway = new StubEngineGateway();
+        TransactionService service = mock(TransactionService.class);
+        try (TxFlowStream stream = builder(gateway).confirmationService(service).open()) {
+            stream.submit("pay-1", plan());
+            StubEngineGateway.StubHandle handle = gateway.lastHandle();
+            handle.complete(new FlowExecutionResult(handle.executionId(), "fp",
+                    FlowExecutionState.RECOVERY_REQUIRED, List.of(), null,
+                    StubEngineGateway.NOW, StubEngineGateway.NOW));
+            assertEquals(TxStreamItemStatus.RECOVERY_REQUIRED, stream.reconcile("pay-1").orElseThrow().status());
+            verifyNoInteractions(service);
+        }
+    }
+
+    @Test
+    void backendCannotOverrideDurableRecovery() {
+        StubEngineGateway gateway = new StubEngineGateway();
+        gateway.durable = true;
+        TransactionService service = mock(TransactionService.class);
+        try (TxFlowStream stream = builder(gateway).confirmationService(service).open()) {
+            stream.submit("pay-1", plan());
+            driveRecoveryRequired(gateway, "tx-uncertain");
+            assertEquals(TxStreamItemStatus.RECOVERY_REQUIRED, stream.reconcile("pay-1").orElseThrow().status());
+            verifyNoInteractions(service);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Result<TransactionContent> inclusion(String hash, Boolean valid, Long height) {
+        Result<TransactionContent> result = Result.success("ok");
+        result.withValue(TransactionContent.builder()
+                .hash(hash).block("block").blockHeight(height).validContract(valid).build());
+        return result;
     }
 
     @Test

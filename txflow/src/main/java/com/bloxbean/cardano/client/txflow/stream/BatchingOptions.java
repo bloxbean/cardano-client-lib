@@ -43,20 +43,16 @@ package com.bloxbean.cardano.client.txflow.stream;
  * within one window — different lanes, or the overflow split — can still settle
  * to different outcomes.)</p>
  *
- * <p><b>A merged transaction is a minimal reconstruction — per-member context is
- * NOT carried.</b> The merge rebuilds a bare transaction from each member's pure
- * payment outputs plus the lane's funding source (and, for a funding-ref lane,
- * that ref as the payment signer). Any transaction-level context a member
- * carried — extra signers, a custom fee payer, a custom change address, a
- * validity window, attached metadata, mint, datum/script outputs — is
- * <em>dropped</em>. That is also why only pure payments are ever eligible: a
- * member needing any of that context is not payment-shaped (or would fail the
- * output round-trip guard) and runs unmerged as its own single-item flow. If an
- * item genuinely needs per-member signing, change, validity, or fee-payer
- * settings, do not rely on batching — use {@link TxStreamPlanner#perItem()
- * perItem} or {@link TxStreamPlanner#perWindow() perWindow}, which keep each
- * item's own transaction intact. (Batching fails closed if it ever produced an
- * unsignable merged transaction: the batch fails, no funds move.)</p>
+ * <p>Batching rebuilds the payment outputs using the lane's funding source.
+ * A funding-ref lane uses that reference as its payment signer. An address
+ * lane retains the common set of signer references and scopes once. If the
+ * members disagree on that set, planning fails before submission. Callers
+ * must supply the payment signer for the address on each member plan.</p>
+ *
+ * <p>Custom fee payers, change addresses and validity windows are not carried
+ * into the merged transaction. Use {@link TxStreamPlanner#perItem() perItem}
+ * or {@link TxStreamPlanner#perWindow() perWindow} for payments that need
+ * individual signing or other transaction settings.</p>
  *
  * <p>Instances are immutable; build them with {@link #builder()} or take the
  * conservative {@link #defaults()}.</p>

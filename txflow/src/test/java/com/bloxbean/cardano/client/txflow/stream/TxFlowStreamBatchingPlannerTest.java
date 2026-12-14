@@ -100,6 +100,53 @@ class TxFlowStreamBatchingPlannerTest {
     }
 
     @Test
+    void addressBatchRetainsTheCommonPaymentSignerExactlyOnce() {
+        StubEngineGateway gateway = new StubEngineGateway();
+        try (TxFlowStream stream = singleLaneBuilder(gateway, TxStreamPlanner.batching())
+                .window(WindowPolicy.count(2)).open()) {
+            stream.submit("b", signedPayment("recv-b", FUND_REF));
+            stream.submit("a", signedPayment("recv-a", FUND_REF));
+            assertEquals(1, gateway.started.size());
+            FlowExecutionRequest request = gateway.started.get(0);
+            gateway.lastHandle().completeConfirmed(request.getDefinition().getSteps().get(0).getId(), "tx-m");
+            TxPlan plan = request.getDefinition().getSteps().get(0).getTxPlan();
+            assertEquals(SENDER, mergedTx(request).getSender());
+            assertEquals(List.of("recv-a", "recv-b"), outputAddresses(request));
+            assertEquals(1, plan.getSignerRefs().size());
+            assertEquals(FUND_REF, plan.getSignerRefs().get(0).getRef());
+            assertEquals("payment", plan.getSignerRefs().get(0).getScope());
+        }
+    }
+
+    @Test
+    void addressBatchRejectsDifferentSigners() {
+        assertIncompatibleSigners(signedPayment("recv-b", "account://other"));
+    }
+
+    @Test
+    void addressBatchRejectsDifferentScopesForTheSameSigner() {
+        assertIncompatibleSigners(TxPlan.from(new Tx().payToAddress("recv-b", Amount.ada(2)).from(SENDER))
+                .withSigner(FUND_REF, "stake"));
+    }
+
+    private void assertIncompatibleSigners(TxPlan other) {
+        StubEngineGateway gateway = new StubEngineGateway();
+        try (TxFlowStream stream = singleLaneBuilder(gateway, TxStreamPlanner.batching())
+                .window(WindowPolicy.count(2)).open()) {
+            TxStreamReceipt first = stream.submit("a", signedPayment("recv-a", FUND_REF));
+            TxStreamReceipt second = stream.submit("b", other);
+            assertTrue(gateway.started.isEmpty());
+            assertEquals(TxStreamItemStatus.FAILED, first.current().status());
+            assertEquals(TxStreamItemStatus.FAILED, second.current().status());
+            assertEquals("TXSTREAM_PLANNER_FAILED", ((TxStreamException) first.current().error()).code());
+        }
+    }
+
+    private TxPlan signedPayment(String receiver, String ref) {
+        return TxPlan.from(new Tx().payToAddress(receiver, Amount.ada(2)).from(SENDER)).withSigner(ref);
+    }
+
+    @Test
     void aSinglePaymentItemStillProducesAMergedFlowOfOne() {
         StubEngineGateway gateway = new StubEngineGateway();
         String mergedStep = StreamIdentities.mergedStepId(List.of("pay-1"));

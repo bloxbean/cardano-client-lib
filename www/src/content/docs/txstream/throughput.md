@@ -148,18 +148,16 @@ batch.ifPresent(result -> System.out.println(result.status()
         + " executions=" + result.executionIds()));
 ```
 
-> **What is NOT batchable, and what merging drops.** Only pure payments merge: an item carrying a
-> script, mint, staking, governance, metadata, `collectFrom`, reference inputs, or a
-> contract/datum-bearing output is not payment-shaped and runs unmerged as its own single-item
-> flow (or fails the window typed, with `allowNonPaymentSingletons(false)`). The merged
-> transaction is a minimal reconstruction from the members' payment outputs plus the lane's
-> funding source — **per-member transaction context is not carried**: extra signers, custom fee
-> payer, change address, and validity windows are dropped. Items needing any of that belong
-> under `perItem()` or `perWindow()`.
+> **Only pure payments merge.** An item carrying a script, mint, staking, governance, metadata,
+> `collectFrom`, reference inputs, or a contract/datum-bearing output runs as its own flow.
+> With `allowNonPaymentSingletons(false)`, such an item fails the window. Use `perItem()` or
+> `perWindow()` to preserve custom fee payers, change addresses and validity windows.
 >
-> **Batching needs a funding-ref lane.** A merged plan gets a signer only on a funding-ref lane
-> (`ofFundingRef` or `from_ref`). On an address lane the merged transaction has no signer, so the
-> batch fails with `No signers found` and no funds move.
+> **Signing a batch.** A funding-ref lane uses the funding reference as its payment signer.
+> On an address lane, add the payment signer to every member plan, for example
+> `.from(senderAddress)` on the transaction and `.withSigner("account://sender")` on the plan.
+> The merged plan carries each signer once. Different signer references or scopes within
+> one batch cause planning to fail before submission.
 
 > **Dedup warning:** `perWindow()` and `batching(...)` provide flow-level dedup only, and under
 > batching a re-batched payment is a **real second on-chain payment**. Read
@@ -185,10 +183,10 @@ funding source is split across N lane addresses, items are assigned by `hash(ide
 (stable across restarts), and the N lanes run concurrently — throughput scales with N, not block
 time.
 
-:::caution[Pre-fund your lanes in this preview]
-The built-in bootstrap transaction carries no signer, so `bootstrap(true)` fails `start()` with
-`TXSTREAM_BOOTSTRAP_FAILED`. Fund the lane addresses yourself and use `bootstrap(false)`.
-:::
+Register the funding account under the reference passed to `fromRef`. The bootstrap transaction
+uses that reference to resolve the funding address and sign the split. For an explicit funding
+address, use `PartitionedLanes.fromAddress(address).bootstrapSigner("account://treasury")`.
+The bootstrap signer applies only to the split.
 
 Items must leave `from` and `from_ref` unset, or name exactly their assigned lane address; otherwise
 they fail `TXSTREAM_LANE_SCOPE_VIOLATION`. A plan's signers must be able to sign for whichever lane
@@ -198,7 +196,7 @@ the hash assigns:
 PartitionedLanes partitioning = PartitionedLanes.fromRef("account://treasury")
         .laneAddresses(laneAddresses)       // order is stability-critical
         .seedPerLane(Amount.ada(200))
-        .bootstrap(false)                   // lanes are already funded
+        .bootstrap(true)                    // split funds from the treasury
         .build();
 
 TxFlowStream stream = TxFlowStream.builder("payouts-partitioned", durableEngine)
