@@ -60,7 +60,7 @@ most often make with this library and how to avoid them.
 - [Operations and Testing](https://cardano-client.dev/txflow/operations-testing/): Operate, monitor, back up, restore, and verify the durable TxFlow runtime
 - [TxFlow Overview](https://cardano-client.dev/txflow/overview/): Portable, policy-controlled Cardano transaction workflow execution
 - [Policies, Results, and Observability](https://cardano-client.dev/txflow/policies-results-observability/): Retry, confirmation, rollback, results, cancellation, recovery, and diagnostics for FlowEngine
-- [Portable TxFlow Authoring](https://cardano-client.dev/txflow/portable-authoring/): Author safe, reusable TxFlow v1alpha1 YAML and JSON definitions
+- [Portable TxFlow Authoring](https://cardano-client.dev/txflow/portable-authoring/): Author safe, reusable TxFlow v1 YAML and JSON definitions
 - [Your first flow](https://cardano-client.dev/txflow/your-first-flow/): Chain two transactions where the second spends what the first produced — the smallest TxFlow that does something you cannot do with QuickTx alone.
 
 ## TxStream (continuous submission, preview)

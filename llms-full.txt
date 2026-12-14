@@ -1,6 +1,6 @@
 # Cardano Client Lib — complete documentation
 
-Latest preview 0.8.0-pre7 (Java 17+) · Latest stable 0.7.3 (Java 11+) · Conway era · generated 2026-12-13
+Latest preview 0.8.0-pre7 (Java 17+) · Latest stable 0.7.3 (Java 11+) · Conway era · generated 2026-12-14
 Source: https://cardano-client.dev
 
 ---
@@ -3634,6 +3634,15 @@ Merkle Patricia Forestry (MPF) and Jellyfish Merkle Tree (JMT), with RocksDB and
 - **TxPlan:** the `additional_signers_count` context property.
 - **Lower-level parsing:** stack-safe CBOR and Plutus data codecs, plus `RawTx` and `RawBlock` views that keep a transaction's original bytes.
 - **GraalVM:** reachability metadata now ships in the module jars.
+
+## Upgrading from 0.8.0-pre8 — Portable Schemas (`v1`)
+
+Portable TxFlow and TxPlan contracts have been promoted from `v1alpha1` to `v1`:
+
+- **TxFlow `api_version`:** update portable flow documents from `txflow.cardano-client.dev/v1alpha1` to `txflow.cardano-client.dev/v1` (`FlowSchemaVersion.V1`). Parsing a `v1alpha1` document fails with `TXFLOW_UNSUPPORTED_API_VERSION` and a hint to update to `v1`.
+- **Published JSON Schemas:** `txplan-v1.schema.json` (`$id`: `https://cardano-client.dev/schemas/txplan/v1`) and `txflow-v1.schema.json` (`$id`: `https://cardano-client.dev/schemas/txflow/v1`) replace the `v1alpha1` schema files and identifiers.
+- **TxPlan `tx.from_wallet` removed:** the field was never used to select a wallet. Strict and lenient TxPlan readers now reject it, and `TransactionDocument.TxContent.getFromWallet()` / `setFromWallet(String)` are removed. Use `from` for an address, or `from_ref` for a wallet registered in the `SignerRegistry`. Java code can still call `Tx.from(Wallet)`.
+- **Durable TxFlow / TxStream stores:** canonical execution fingerprints include `api_version`, so fingerprints computed under `v1alpha1` will not match `v1`. Drain and complete (or reset) pre-release durable TxFlow and TxStream stores before upgrading to stable 0.8.0.
 
 ## Gradle dependencies
 
@@ -9861,7 +9870,7 @@ transaction-focused validation remain required after envelope parsing.
 
 ```java
 String source = """
-        api_version: txflow.cardano-client.dev/v1alpha1
+        api_version: txflow.cardano-client.dev/v1
         kind: TxFlow
         metadata:
           name: customer-payment
@@ -10230,7 +10239,7 @@ TxFlow turns an ordered set of QuickTx transactions into one observable executio
 definition is reusable: runtime values, execution identity, backend services, signers, policy, and
 durability remain application-owned.
 
-This guide uses the portable `v1alpha1` contract and `FlowEngine`. The historical
+This guide uses the portable `v1` contract and `FlowEngine`. The historical
 `version: "1.0"` / `flow:` document and `FlowExecutor` APIs are compatibility surfaces, not the
 recommended starting point for new applications.
 
@@ -10282,7 +10291,7 @@ interfaces; the second dependency selects one concrete backend provider.
 Save this as `payment-flow.yaml`:
 
 ```yaml
-api_version: txflow.cardano-client.dev/v1alpha1
+api_version: txflow.cardano-client.dev/v1
 kind: TxFlow
 metadata:
   name: payment
@@ -10899,7 +10908,7 @@ portable YAML or JSON
 ## Requirements and status
 
 - Java 17 is the build and runtime baseline.
-- `txflow.cardano-client.dev/v1alpha1` is the current portable document contract.
+- `txflow.cardano-client.dev/v1` is the current portable document contract.
 - `TxFlowCodec`, `FlowExecutionRequest`, and `FlowEngine` are the canonical APIs for new code.
   `FlowRuntime` wraps an ordinary `FlowEngine`, with no store, policy, or catalog.
 - `FlowExecutor` and the preview `version: "1.0"` document remain compatibility APIs.
@@ -11437,13 +11446,13 @@ Start with [Executing Portable Flows](/txflow/execution-engine/) for end-to-end 
 # Portable TxFlow Authoring
 
 Source: https://cardano-client.dev/txflow/portable-authoring/
-Summary: Author safe, reusable TxFlow v1alpha1 YAML and JSON definitions
+Summary: Author safe, reusable TxFlow v1 YAML and JSON definitions
 
 Portable TxFlow is a versioned YAML/JSON contract for reusable, ordered transaction workflows. It
 contains transaction intent and logical resource names, but no execution ID, runtime parameter
 values, signer keys, database credentials, or backend connection details.
 
-This page describes `txflow.cardano-client.dev/v1alpha1`. The legacy `version: "1.0"` format uses
+This page describes `txflow.cardano-client.dev/v1`. The legacy `version: "1.0"` format uses
 a different envelope and expression syntax. The codec can read that format for migration, but new
 portable documents should not mix the two contracts.
 
@@ -11452,7 +11461,7 @@ portable documents should not mix the two contracts.
 Every portable document has four required top-level fields:
 
 ```yaml
-api_version: txflow.cardano-client.dev/v1alpha1
+api_version: txflow.cardano-client.dev/v1
 kind: TxFlow
 metadata:
   name: treasury-distribution
@@ -11471,7 +11480,7 @@ spec:
 
 | Field | Meaning |
 | --- | --- |
-| `api_version` | Contract identifier. `v1alpha1` is the only version enabled by the default parser. |
+| `api_version` | Contract identifier. `v1` is the only version enabled by the default parser. |
 | `kind` | Must be `TxFlow`. It distinguishes a flow from a standalone QuickTx plan. |
 | `metadata.name` | Stable definition name; it is not an execution/run identifier. |
 | `metadata.description` | Optional human-readable description with no execution semantics. |
@@ -11486,7 +11495,7 @@ Both flow-level `metadata.description` and step-level `description` values round
 portable codec. Annotations remain the right place for machine-readable ownership or classification
 metadata.
 
-Steps run in document order in `v1alpha1`. IDs must be unique. Dependencies and output references
+Steps run in document order in `v1`. IDs must be unique. Dependencies and output references
 must name earlier steps; dangling references, cycles, duplicate `needs`, and forward references are
 rejected.
 
@@ -11625,43 +11634,39 @@ The ownership boundary is concrete:
   resulting transaction body. TxFlow owns step ordering, named outputs, execution, retry,
   confirmation, rollback, persistence, and recovery.
 
-The initial QuickTx schema retains the historical `tx.from_wallet` field, but the current `TxPlan`
-projection cannot materialize a wallet name safely. Compilation therefore rejects that field with
+The historical `tx.from_wallet` field isn't part of the TxPlan schema: a `TxPlan` can't materialize
+a wallet name safely, and the standalone readers reject it. Compilation also rejects that field with
 `TXFLOW_TRANSACTION_FROM_WALLET_UNSUPPORTED` before producing an execution fingerprint. Use a
 logical `from_ref` instead, resolved through QuickTx's `SignerRegistry` or the `.account(...)` builder
 call. The TxFlow catalog can describe it, but doesn't resolve it.
 
-Compilation also materializes the embedded QuickTx model with a compiler-local strict mapper.
-Fields unknown to the concrete transaction or intent type fail with
-`TXFLOW_TRANSACTION_FIELD_UNKNOWN`, and each materialized intent runs its existing QuickTx model
-validation before fingerprinting. This strictness is scoped to portable TxFlow compilation; it does
-not change standalone legacy QuickTx deserialization behavior.
+Compilation also materializes the embedded QuickTx model with the shared strict reader
+configuration (`StrictReading`). Fields unknown to the concrete transaction or intent type fail
+with `TXFLOW_TRANSACTION_FIELD_UNKNOWN`, and each materialized intent runs its existing QuickTx
+model validation before fingerprinting. Standalone `TxPlan.from(...)` and `TxPlanCodec` now apply
+the same strict reading by default; callers that need the older lenient behavior for standalone
+TxPlan files can opt out with `TxPlanCodec.builder().strictReading(false)` (see
+[TxPlan Strict Reading](/txplan/overview/#strict-reading)). Portable TxFlow compilation is always
+strict.
 
-A standalone `TxPlan` can contain a transaction list. Portable TxFlow `v1alpha1` intentionally
+A standalone `TxPlan` can contain a transaction list. Portable TxFlow `v1` intentionally
 allows only one transaction per step. When writing portable output from Java, a step with a
 multi-transaction `TxPlan` or a Java `TxContext` factory fails with `FlowEncodingException` instead
 of silently losing behavior.
 
 ### Current JSON Schema boundary
 
-`txflow-v1alpha1.schema.json` references
-`quicktx-transaction-v1alpha1.schema.json#/$defs/transaction`. The QuickTx schema covers the
-embedded, single-transaction structural projection represented by `TransactionDocument`—the `tx`
-fields and optional transaction `context`.
+`txflow-v1.schema.json` references `txplan-v1.schema.json#/$defs/transaction`. The generated
+`txplan-v1.schema.json` schema covers the embedded single-transaction projection (`tx` and optional
+`context`) as well as all 23 core `TxIntent` subtypes field-by-field (`additionalProperties: false`),
+array placement (`inputs`, `intents`, `scripts`), nested models, and placeholder-tolerant value
+positions. Extension intents (`<namespace>:<operation>`) are permitted as open objects in
+`tx.intents`.
 
-It is **not yet an exhaustive schema for every `TxIntent` implementation**. In particular,
-`inputs`, `intents`, and `scripts` are currently broad object schemas (regular intent/script entries
-require a `type`, but subtype-specific required fields are not fully described). QuickTx's runtime
-`TxIntent` registrations support payment, metadata, minting, staking, pools, governance, input
-collection, script collection/minting, reference inputs, and script attachments beyond what the
-schema constrains field by field.
-
-Therefore, a document passing an external JSON Schema validator is not proof that every intent can
-be deserialized and composed. Treat the published schema as editor/structural validation, then run
-`TxFlowCodec` parsing, compiler preflight, and transaction-focused tests. Expanding the schema into
-type-discriminated definitions for all supported intentions is tracked in
-[issue #636](https://github.com/bloxbean/cardano-client-lib/issues/636), separately from the
-`v1alpha1` runtime implementation.
+Schema validation checks structure, field names, types, and placement; value-level and semantic
+rules (Bech32 addresses, hex lengths, bounds, intent cross-field rules, and extension validation)
+remain enforced at runtime. Run `TxFlowCodec` parsing, compiler preflight, and transaction-focused
+tests alongside external JSON Schema validation.
 
 ## Named outputs and `flow_output`
 
@@ -11685,7 +11690,7 @@ Publish a producer transaction output under a flow-local name:
               quantity: 5000000
 ```
 
-`output_index` is zero-based. Portable `v1alpha1` supports only index selection with
+`output_index` is zero-based. Portable `v1` supports only index selection with
 `expect: exactly_one`; execution fails if that output is absent.
 
 A later step explicitly consumes it through QuickTx's input-reference model:
@@ -11842,7 +11847,7 @@ FlowParseOptions options = FlowParseOptions.builder()
         .maxSteps(200)
         .unknownFieldPolicy(UnknownFieldPolicy.REJECT)
         .supportedApiVersions(Set.of(
-                FlowSchemaVersion.V1ALPHA1.getIdentifier()))
+                FlowSchemaVersion.V1.getIdentifier()))
         .build();
 
 FlowParseResult result = TxFlowCodec.standard().parse(source, options);
@@ -11850,7 +11855,7 @@ FlowParseResult result = TxFlowCodec.standard().parse(source, options);
 
 `FlowParseOptions.serverDefaults()` uses a 3,000,000-byte UTF-8 limit, at most 50 YAML collection
 aliases, nesting depth 100, at most 1,000 steps, unknown-field rejection, and an allowlist containing
-only `v1alpha1`. Tighten those limits for your service rather than increasing them to accommodate
+only `v1`. Tighten those limits for your service rather than increasing them to accommodate
 untrusted input.
 
 The standard codec also rejects duplicate YAML/JSON keys and multi-document YAML streams. It
@@ -11878,9 +11883,9 @@ The portable writer supports both syntaxes:
 TxFlowCodec codec = TxFlowCodec.standard();
 
 String yaml = codec.write(definition,
-        FlowWriteOptions.of(FlowFormat.YAML, FlowSchemaVersion.V1ALPHA1));
+        FlowWriteOptions.of(FlowFormat.YAML, FlowSchemaVersion.V1));
 String json = codec.write(definition,
-        FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1ALPHA1));
+        FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1));
 ```
 
 Use `TxFlowCodec.write` when you need a portable document. `TxFlow.toYaml()` is retained for the
@@ -11898,8 +11903,8 @@ in build-time conformance tests.
 The schemas are available on the classpath as:
 
 ```text
-/schema/txflow-v1alpha1.schema.json
-/schema/quicktx-transaction-v1alpha1.schema.json
+/schema/txflow-v1.schema.json
+/schema/txplan-v1.schema.json
 ```
 
 An external schema validator must resolve the TxFlow schema's QuickTx `$ref` to the second resource.
@@ -11907,7 +11912,7 @@ The Java codec does not replace compiler preflight or QuickTx runtime validation
 
 ## Portable versus legacy at a glance
 
-| Concern | Portable `v1alpha1` | Legacy compatibility format |
+| Concern | Portable `v1` | Legacy compatibility format |
 | --- | --- | --- |
 | Envelope | `api_version`, `kind`, `metadata`, `spec` | `version`, optional `context`, `flow` |
 | Runtime values | Typed `FlowBindings` | Definition variables and `${name}` text substitution |
@@ -11938,7 +11943,7 @@ Source: https://cardano-client.dev/txflow/your-first-flow/
 Summary: Chain two transactions where the second spends what the first produced — the smallest TxFlow that does something you cannot do with QuickTx alone.
 
 :::tip[Preview API]
-TxFlow is preview. It works and is documented in full, but `txflow.cardano-client.dev/v1alpha1`
+TxFlow is preview. It works and is documented in full, but `txflow.cardano-client.dev/v1`
 can still change before a stable schema version. Pin an exact version if you build on it now.
 :::
 
@@ -11977,7 +11982,7 @@ substitutes the concrete transaction hash and output index at run time.
 TxFlow definitions are YAML. Save this as `funding-flow.yaml`:
 
 ```yaml
-api_version: txflow.cardano-client.dev/v1alpha1
+api_version: txflow.cardano-client.dev/v1
 kind: TxFlow
 metadata:
   name: funding
@@ -12321,7 +12326,7 @@ transaction:
       inputs:
         - type: script_collect_from
           utxo_refs:
-            - tx_hash: <64-character transaction hash>
+            - tx_hash: 12745f09b138d4d0a11a560b4591ebb830cf12336347606d2edbbf1893d395c6
               output_index: 0
           redeemer:
             constructor: 0
@@ -12335,7 +12340,7 @@ transaction:
       scripts:
         - type: validator
           role: spend
-          cbor_hex: "590a01..."
+          cbor_hex: '49480100002221200101'
           version: v2
 ```
 
@@ -12682,9 +12687,18 @@ transaction:
 
 ### Variables
 
-The `variables` section defines key-value pairs that can be referenced anywhere in the YAML using `${variable_name}`
-syntax. Variables are resolved before deserialization, on the raw text. An undefined `${x}`, even in a comment, fails with
-`Variable not found: x`, and a value containing YAML syntax such as `: ` or `#` can change the document's structure.
+The `variables` section defines key-value pairs that can be referenced in any value in the YAML using `${variable_name}`
+syntax (not in keys). Variables are resolved structurally on the parsed YAML tree before deserialization, so variable
+values cannot alter the document's YAML structure.
+
+Decimal variable values retain their precision and scale in both strict and lenient readers, including codec snapshots.
+For example, `1.23456789012345678900` remains an exact `BigDecimal` rather than being rounded to a `double`.
+
+> **Note on string-encoded `metadata`:** A `metadata` intent's `metadata` field is stored as a string (YAML text, JSON
+> text, or CBOR hex) and parsed by `MetadataDeserializer` after variable resolution. Interpolating `${var}` inside a
+> string-encoded YAML or JSON metadata block therefore performs textual substitution before that inner YAML/JSON is
+> parsed. Avoid interpolating untrusted variable values into string-encoded metadata; attach structured metadata
+> programmatically or pre-encode untrusted values safely instead.
 
 ```yaml
 variables:
@@ -12732,8 +12746,7 @@ Intent types:
 | Pools | `pool_registration`, `pool_update`, `pool_retirement` |
 | Governance | `drep_registration`, `drep_deregistration`, `drep_update`, `governance_proposal`, `voting`, `voting_delegation` |
 
-Unknown keys under the document root, `tx` or `context` fail, but unknown fields inside an intent are dropped silently, so
-check your spelling there.
+Unknown keys under the document root, `tx`, `context`, and core intents fail (see [Strict Reading](#strict-reading)).
 
 ### Plans with extensions
 
@@ -12747,6 +12760,43 @@ TxPlan restored = codec.fromYaml(yaml, runtimeVariables);
 
 new QuickTxBuilder(backend).withExtension(extension).compose(restored);
 ```
+
+### Strict Reading
+
+`TxPlan.from(yaml)` and `TxPlanCodec` read documents strictly. A mistake fails with an error that names it, instead of being dropped or silently changed:
+
+- an unknown or misspelled intent field, e.g. `donation_amout` or `to:` instead of `address:`
+- one property given twice under different names, e.g. both `utxo_refs` and `refs`
+- a fractional number for an integer field, e.g. `quantity: 2.5` (a whole number written as `2000000.0` is fine in a TxPlan file; TxFlow templates take integers only)
+- an intent written as a list (`[payment, {...}]`) instead of a mapping with `type`
+- a second YAML document after `---` (an empty one at the end is fine)
+- a number for an enum (`role: 0` instead of `role: spend`), or for a boolean
+- an empty string for a number, boolean or enum
+- an explicit `null` or an empty value (`address:` with nothing after it), or a `null` element in a list
+- a UTxO reference with extra or missing keys; a reference is `{tx_hash, output_index}` or `{flow_output: {step, output}}`, and `output_index` is a non-negative integer or a `${...}` placeholder
+- a YAML alias (`*name`), including in `variables`
+- a placeholder used as a key (`'${field}': 5`); placeholders are values
+- an unquoted number not written in plain decimal, such as `010` (YAML reads it as octal 8), `0x10`, `1_000` or `1e3`. Quote such values to keep the text: an unquoted `datum_hex: 0102` would otherwise be read as the number 66. The same applies to values in `variables`, where a decimal such as `1.50` keeps its written form.
+
+These rules apply to the whole document, including extension intents (which keep only their own handling of unknown fields). Unknown keys at the document root, in `context` and in `tx` are always rejected.
+
+To read an older document leniently, build the codec with `TxPlanCodec.builder().strictReading(false)`. It reads the way `TxPlanCodec` did before strict reading, which differs slightly from the old `TxPlan.from`: it resolves `${var}` structurally and rejects a placeholder that has no variable. TxFlow binds embedded transactions with the same strict mapping rules; the two YAML-text checks (aliases and number forms) apply to TxPlan files, not yet to TxFlow YAML.
+
+Write booleans as `true`/`false`: YAML 1.1 readers such as this library also accept `yes`/`no`, but YAML 1.2 tools read those as strings. For the same reason, quote a text value that is one of these words: an unquoted `yes` in a text field is read as `"true"`.
+
+### Validating Your YAML
+
+The TxPlan format is described by a JSON Schema (Draft 2020-12), `txplan-v1.schema.json`. It lists every intent type and its fields, so an editor can complete and check a document as you write it. The schema ships in the `cardano-client-quicktx` jar under `schema/` and in the repository at `quicktx/src/main/resources/schema/`. Its `$id` (`https://cardano-client.dev/schemas/txplan/v1`) is an identifier only; nothing is served at that address, so point tools at a copy of the file.
+
+For VS Code with the YAML extension, add a modeline to the document, pinning the URL to the release you use:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bloxbean/cardano-client-lib/<release-tag>/quicktx/src/main/resources/schema/txplan-v1.schema.json
+```
+
+In CI, any JSON Schema validator works, for example `check-jsonschema --schemafile txplan-v1.schema.json plan.yaml`.
+
+The schema accepts `${var}` and `${{ inputs.x }}` placeholders wherever a value is expected, because they are resolved before the document is read. It checks names, types and placement; the runtime still validates values (addresses, hashes, bounds) and the rules of each intent.
 
 ## QuickTxBuilder Integration
 
@@ -13452,7 +13502,7 @@ portable flow at build time and accept a stream of invocations — useful for bu
 are the same flow with different bindings. This template shape ran green on the devnet:
 
 ```yaml
-api_version: txflow.cardano-client.dev/v1alpha1
+api_version: txflow.cardano-client.dev/v1
 kind: TxFlow
 metadata: {name: payout-template}
 spec:
