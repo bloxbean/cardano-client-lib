@@ -1,12 +1,25 @@
 package com.bloxbean.cardano.client.txflow;
 
+import com.bloxbean.cardano.client.api.UtxoSupplier;
+import com.bloxbean.cardano.client.api.model.Amount;
+import com.bloxbean.cardano.client.api.model.Utxo;
+import com.bloxbean.cardano.client.backend.api.BackendService;
+import com.bloxbean.cardano.client.backend.api.DefaultUtxoSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.OutputStream;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import static com.bloxbean.cardano.client.common.CardanoConstants.LOVELACE;
 
 /**
  * Utility class for interacting with Yaci DevKit's admin API during integration tests.
@@ -26,6 +39,7 @@ public class YaciDevKitUtil {
     private static final String ADMIN_BASE_URL = "http://localhost:10000/local-cluster/api";
     private static final int CONNECTION_TIMEOUT_MS = 5000;
     private static final int READ_TIMEOUT_MS = 30000;
+    private static final long POLL_INTERVAL_MS = 500;
 
     /**
      * Top up an address with the specified amount of ADA.
@@ -96,28 +110,71 @@ public class YaciDevKitUtil {
     }
 
     /**
-     * Top up an address and wait for the transaction to be confirmed.
+     * Top up an address and wait until the funded UTxO is visible through {@code backend}.
      * <p>
-     * This method tops up the address and then waits a short time for
-     * the UTXO to be available.
+     * The DevKit admin API returns once the top-up is submitted, and the chain indexer may still be catching up.
+     * A fixed sleep was too short on slow CI runners, so the next transaction found no funds. This method records
+     * the address's UTxOs first, then polls until a new UTxO holding at least {@code adaAmount} appears.
      *
-     * @param address the Cardano address to top up
+     * @param backend   the backend the test will read UTxOs from
+     * @param address   the Cardano address to top up
      * @param adaAmount the amount of ADA to send
-     * @param waitMs milliseconds to wait after topup for UTXO availability
-     * @return true if topup was successful, false otherwise
+     * @param timeout   how long to wait for the UTxO to become visible
+     * @return true if the top-up was submitted and its UTxO became visible in time, false otherwise
      */
-    public static boolean topupAndWait(String address, double adaAmount, long waitMs) {
+    public static boolean topupAndWait(BackendService backend, String address, double adaAmount, Duration timeout) {
+        UtxoSupplier utxos = new DefaultUtxoSupplier(backend.getUtxoService());
+        Set<String> before = utxoIds(utxos, address);
         if (!topup(address, adaAmount)) {
             return false;
         }
 
+        BigInteger lovelace = BigDecimal.valueOf(adaAmount).movePointRight(6).toBigInteger();
+        long deadline = System.nanoTime() + timeout.toNanos();
         try {
-            Thread.sleep(waitMs);
-            return true;
+            while (System.nanoTime() < deadline) {
+                for (Utxo utxo : fetch(utxos, address)) {
+                    if (!before.contains(utxoId(utxo)) && lovelaceOf(utxo).compareTo(lovelace) >= 0) {
+                        return true;
+                    }
+                }
+                Thread.sleep(POLL_INTERVAL_MS);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
         }
+        log.error("Topped-up UTxO for {} was not visible within {}", shortenAddress(address), timeout);
+        return false;
+    }
+
+    private static Set<String> utxoIds(UtxoSupplier utxos, String address) {
+        Set<String> ids = new HashSet<>();
+        for (Utxo utxo : fetch(utxos, address)) {
+            ids.add(utxoId(utxo));
+        }
+        return ids;
+    }
+
+    private static List<Utxo> fetch(UtxoSupplier utxos, String address) {
+        try {
+            return utxos.getAll(address);
+        } catch (RuntimeException e) {
+            // The indexer can briefly fail a query while it catches up; treat that as nothing visible yet.
+            log.debug("UTxO query for {} failed: {}", shortenAddress(address), e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static String utxoId(Utxo utxo) {
+        return utxo.getTxHash() + "#" + utxo.getOutputIndex();
+    }
+
+    private static BigInteger lovelaceOf(Utxo utxo) {
+        return utxo.getAmount().stream()
+                .filter(amount -> LOVELACE.equals(amount.getUnit()))
+                .map(Amount::getQuantity)
+                .reduce(BigInteger.ZERO, BigInteger::add);
     }
 
     /**
