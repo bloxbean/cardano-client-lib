@@ -1,6 +1,7 @@
 package com.bloxbean.cardano.client.tools.readerdiff;
 
-import com.bloxbean.cardano.client.crypto.Blake2bUtil;
+import com.bloxbean.cardano.client.common.cbor.CborSpan;
+import com.bloxbean.cardano.client.transaction.raw.RawHeader;
 import com.bloxbean.cardano.client.util.HexUtil;
 import com.bloxbean.cardano.yaci.core.common.Constants;
 import com.bloxbean.cardano.yaci.core.model.BlockHeader;
@@ -172,7 +173,7 @@ final class BlockStream {
                 byte[] bytes = block.getBytes();
                 if (Blocks.eraIndex(bytes) > 1) // a re-request after a reconnect starts at the last block received
                     resetPoints(new Point(Blocks.slot(bytes),
-                            HexUtil.encodeHexString(Blake2bUtil.blake2bHash256(Blocks.headerBytes(bytes)))), to);
+                            HexUtil.encodeHexString(RawHeader.of(CborSpan.of(Blocks.headerBytes(bytes))).hash())), to);
                 put(queue, bytes);
             } else {
                 super.processResponse(message);

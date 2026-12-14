@@ -17,6 +17,16 @@ final class Fixtures {
         }
     }
 
+    /**
+     * Blocks 31395 and 31396 of Musashi (ouroboros-leios rc-2026w49), {@code [8, [header, block_body]]} with 12-item
+     * Leios headers, as transaction-spec's dijkstra-vectors.json records them.
+     */
+    static byte[] musashiW49(int blockNo) throws IOException {
+        try (InputStream in = Fixtures.class.getResourceAsStream("/block/musashi-w49-" + blockNo + ".txt")) {
+            return HexFormat.of().parseHex(new String(in.readAllBytes(), StandardCharsets.UTF_8).strip());
+        }
+    }
+
     private Fixtures() {
     }
 }

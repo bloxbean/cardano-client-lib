@@ -90,9 +90,6 @@ public class TransactionDocument {
         @JsonProperty("from_ref")
         private String fromRef;
 
-        @JsonProperty("from_wallet")
-        private String fromWallet;
-
         @JsonProperty("change_address")
         private String changeAddress;
 

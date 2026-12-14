@@ -30,8 +30,8 @@ final class Allow {
 
     private static final Map<String, Expected> EXPECTED = Map.of(
             "block-header-hash", new Expected(Set.of("yaci-block", "yaci:block"),
-                    block -> blake2b256(Blocks.headerBytes(block))),
-            "header-hash", new Expected(Set.of("yaci:header"), Allow::blake2b256));
+                    block -> blockHash(Blocks.headerBytes(block))),
+            "header-hash", new Expected(Set.of("yaci:header"), Allow::blockHash));
     private static final Pattern INDEX = Pattern.compile("\\[\\d+]");
 
     static final Allow NONE = of(List.of());
@@ -95,7 +95,8 @@ final class Allow {
         return EXPECTED.get(paths.get(path)).value().apply(input);
     }
 
-    private static String blake2b256(byte[] bytes) {
-        return HexFormat.of().formatHex(Blake2bUtil.blake2bHash256(bytes));
+    // Both expected values take the ledger's rule for the header's layout (Blocks.hashedHeaderBytes)
+    private static String blockHash(byte[] header) {
+        return HexFormat.of().formatHex(Blake2bUtil.blake2bHash256(Blocks.hashedHeaderBytes(header)));
     }
 }

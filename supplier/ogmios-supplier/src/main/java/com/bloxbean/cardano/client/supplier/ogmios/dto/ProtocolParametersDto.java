@@ -151,7 +151,7 @@ public class ProtocolParametersDto {
         protocolParams.setDrepDeposit(convertLovelaceDepositToBI(delegateRepresentativeDeposit));
         protocolParams.setDrepActivity(delegateRepresentativeMaxIdleTime);
         if (minFeeReferenceScripts != null)
-            protocolParams.setMinFeeRefScriptCostPerByte(minFeeReferenceScripts.getBase());
+            minFeeReferenceScripts.applyTo(protocolParams);
 
         return protocolParams;
     }

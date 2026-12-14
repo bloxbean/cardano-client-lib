@@ -35,10 +35,14 @@ import com.bloxbean.cardano.yaci.core.model.serializers.WitnessesSerializer;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static com.bloxbean.cardano.yaci.core.util.CborSerializationUtil.deserializeOne;
 
@@ -70,6 +74,24 @@ final class DatasetDecoders {
     private static final String HEADER_PROTOCOL_VERSION = "820a00";
 
     private DatasetDecoders() {
+    }
+
+    /**
+     * The rules of these decoder names by their dataset directory. Since cardano-cbor-dataset f7833369 a rule's samples
+     * are in a directory with a portable name (its {@code ruleDirectoryName}): every run of characters other than ASCII
+     * letters, digits, {@code -} and {@code .} becomes one {@code -}, none at either end, so {@code transaction_body} is
+     * in {@code transaction-body}. As transaction-spec's conformance {@code CborDataset}.
+     *
+     * @param names decoder names, {@code ccl:<rule>} or {@code yaci:<rule>}
+     */
+    static Map<String, String> rulesByDirectory(Collection<String> names) {
+        Map<String, String> rules = new HashMap<>();
+        for (String name : names) {
+            String rule = name.substring(name.indexOf(':') + 1);
+            rules.putIfAbsent(Arrays.stream(rule.split("[^A-Za-z0-9.\\-]+")).filter(part -> !part.isEmpty())
+                    .collect(Collectors.joining("-")), rule);
+        }
+        return rules;
     }
 
     static Map<String, Probes.Decoder> all() {

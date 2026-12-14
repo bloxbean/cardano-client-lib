@@ -104,6 +104,9 @@ static MpfTrie open(NodeStore store, byte[] rootHash)     // fails if rootHash i
 void put(byte[] key, byte[] value)
 byte[] get(byte[] key)
 void delete(byte[] key)
+void applyBatch(List<Mutation> mutations)                 // Mutation.put(key, value) / Mutation.delete(key)
+void applyBatch(List<Mutation> mutations, Executor executor)
+void setParallelBatch(boolean enabled)                    // default false (see Batch updates)
 byte[] getRootHash()                                      // copy; null for an empty trie
 byte[] getRootHashOrEmpty()                               // copy; all zeros for an empty trie
 void setRootHash(byte[] root)                             // switch trie state (copied)
@@ -130,6 +133,81 @@ TreeNode getTreeStructure(int[] prefix, int maxNodes)
 Keys are hashed, so the trie supports point lookups and full iteration, but no prefix or range queries over the
 original keys.
 
+## Batch updates
+
+`applyBatch` applies a list of puts and deletes in order. The root equals the root of calling `put`/`delete` for each
+mutation in turn; for a repeated key the last mutation wins.
+
+```java
+List<MpfTrie.Mutation> batch = List.of(
+        MpfTrie.Mutation.put("alice".getBytes(), aliceValue),
+        MpfTrie.Mutation.delete("bob".getBytes()));
+
+trie.setParallelBatch(true);       // opt in; default false
+trie.applyBatch(batch, executor);  // e.g. a fixed thread pool, or Runnable::run for the calling thread
+```
+
+With parallel batch off (the default), `applyBatch` runs that per-key loop on the calling thread and ignores the
+executor. With it on:
+
+- each key is hashed once, and the mutations are grouped by the first nibble of the hashed key;
+- when the root is a branch, the subtree under each touched child is updated by one task, starting at depth 1, and
+  the root branch is rebuilt once on the calling thread;
+- the calling thread runs tasks itself and submits at most one fewer helpers to the executor; all of them take tasks
+  from a shared queue. The batch completes with any executor whose `execute` runs the runnable inline, queues it, or
+  rejects it, without waiting for a worker to become free: a busy pool, or a single-thread executor the caller runs
+  on, leaves every task to the calling thread. A rejected submission leaves its share to the calling thread, and a
+  queued helper that starts after the batch has finished returns at once;
+- each task writes to its own buffer. After all tasks succeed, the new nodes reachable from the updated subtrees are
+  written to the store on the calling thread in nibble order, then the new root. These writes depend only on the trie
+  and the batch, not on the executor or thread timing, and leave out the intermediate nodes that the per-key loop
+  also stores when a later mutation replaces them;
+- the per-key loop runs instead, and writes what it writes, when the root is empty, a leaf or an extension, when
+  fewer than two root children remain after the update (untouched children included), or when a task does not find
+  a node in the store. The root, the values and the proofs are the same either way, and so are the entries, with one
+  exception. A leaf's commitment covers its path suffix and value but not the original key, so leaves with different
+  original keys can share a hash: a leaf written without its key (by an earlier version) and the same leaf written
+  with it, or, with a custom hash function, two keys whose paths differ only in the first nibble and that hold the
+  same value. For such leaves `getAllEntries()` reports the original key of the encoding the store holds for that
+  hash, which can differ between the two paths.
+
+The default for new tries can also be set with the system property
+`-Dcom.bloxbean.cardano.vds.mpf.parallelBatch=true`.
+
+**Stores.** Helper threads read the store only when `NodeStore.supportsConcurrentReads()` returns `true` on the
+calling thread (the default is `false`); otherwise every task runs on the calling thread, with the same writes. A
+helper also checks it on its own thread before each task, and leaves the rest to the calling thread when it is
+`false` there (for example when that thread has its own session open) or when the check throws a `RuntimeException`;
+any other throwable from that check stops the batch and is thrown to the caller before anything is written. Such a
+store must allow concurrent `get` calls while it receives no writes, and return the same result on every thread.
+
+- `RocksDbNodeStore` reports `true` unless a `withBatch` session is open on the calling thread, because nodes staged
+  in a session are visible to that thread only. To read in parallel, call `applyBatch` outside `withBatch` (for
+  example with a write overlay over the store, committed afterwards). Inside any session the batch runs on the calling
+  thread only, and its writes go into the session as usual. A subclass reports `false` until it overrides the method;
+  it can combine its own conditions with `!isBatchSessionOpen()`.
+- `RdbmsNodeStore` reports `false` unless it is created with concurrent reads enabled
+  (`new RdbmsNodeStore(config, keyPrefix, true)`), and then only while no transaction is open on the calling thread.
+  Each concurrent read borrows its own connection, so size the connection pool for the executor's threads; a pool of
+  one connection is not suitable. Data sources that route by thread-local context, or that join a transaction managed
+  outside the store, must stay caller-only (leave the option off).
+- A custom store, or a wrapper such as a write overlay, declares the capability itself.
+
+> **Note for existing `NodeStore` implementations:** custom stores and wrappers run `applyBatch` on the calling thread
+> only until they override `supportsConcurrentReads()`. A wrapper typically returns its underlying store's answer.
+
+The hash function and commitment scheme must be thread-safe (the built-in ones are).
+
+**Failures.** If a task fails, nothing is written, the root is unchanged and the exception is thrown, so the batch can
+be retried. If the store fails while the calling thread writes the buffered nodes, some of them may already be
+stored, as with the per-key loop; the root changes only after every write succeeded. When the per-key loop runs
+(flag off, or one of the cases above), each mutation updates the root as it is applied, so a failure leaves the
+earlier mutations applied, as with separate `put`/`delete` calls. No task reads the store, and no helper calls
+`supportsConcurrentReads()`, after `applyBatch` returns or throws.
+
+Benchmarks: `MpfApplyBatchBenchmark` (JMH, in-memory) and `MpfApplyBatchRocksDbBenchmark` in
+`merkle-patricia-forestry-rocksdb` (`MPF_BATCH_BENCH=true`).
+
 ## Compatibility testing
 
 - `MpfJsGoldenVectorsTest`: roots and proofs equal the official JS library's for 13 tries (`src/test/js` regenerates
@@ -144,6 +222,7 @@ original keys.
 
 `MpfTrie` is NOT thread-safe, and the storage backends do not coordinate concurrent writers. Use one writer per trie
 (or namespace) and external synchronization for shared access.
+`applyBatch` with parallel batch on reads the store from executor threads; see [Batch updates](#batch-updates).
 
 ## Design Documentation
 

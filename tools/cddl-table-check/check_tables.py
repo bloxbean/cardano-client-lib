@@ -25,7 +25,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PINNED = "95b369053fd32422695a81fb7d5289d6dd35eee2"
+PINNED = "4c43974d0e1f6e8f7a1baf740ddf90f6afe16e13"
 ERAS = ["Shelley", "Allegra", "Mary", "Alonzo", "Babbage", "Conway", "Dijkstra"]
 SOURCES = (Path(__file__).resolve().parents[2]
            / "ledger-cbor/src/main/java/com/bloxbean/cardano/client/transaction/raw")

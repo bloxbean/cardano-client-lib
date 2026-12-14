@@ -60,7 +60,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * one that misses in a different way, so the list stays exact and can only shrink.
  *
  * <p>Runs only with {@code -PcborDataset=<dataset dir>}, as in CI's CBOR conformance job. The dataset is fetched at a
- * pinned commit, 4fd977b2 ({@code CBOR_DATASET_REVISION} in CI), never copied here, because it has no licence.</p>
+ * pinned commit, f8b238b4 ({@code CBOR_DATASET_REVISION} in CI), never copied here, because it has no licence. Rules
+ * and misses are named by the rule's CDDL name, and samples are found under its directory name
+ * ({@link CborDataset}).</p>
  *
  * <p>What it does not cover: invalid samples, as rejecting them is the job of a strict reader, not of these model
  * decoders (transaction-spec/adr/0002-cbor-conformance-across-ccl-yaci-yano-julc.md, D10); cbor-java's decoder trees,
@@ -196,7 +198,7 @@ class CborCorpusConformanceTest {
 
     @Test
     void normalizerMatchesTheDatasetVectors() throws IOException {
-        List<Path> inputs = files(dataset().resolve("normalization"), INPUT);
+        List<Path> inputs = files(CborDataset.root().resolve("normalization"), INPUT);
         assertThat(inputs).isNotEmpty();
         for (Path input : inputs) {
             assertThat(CborNormalizer.normalize(Files.readAllBytes(input))).as(input.getFileName().toString())
@@ -211,7 +213,7 @@ class CborCorpusConformanceTest {
         int samples = 0;
         for (Path input : validSamples()) {
             samples++;
-            String rule = input.getParent().getParent().getFileName().toString();
+            String rule = CborDataset.ruleOf(RULES.keySet(), input);
             String id = rule + "/" + input.getFileName().toString().replace(INPUT, "");
             Miss miss = miss(rule, input);
             if (miss != null) {
@@ -240,7 +242,7 @@ class CborCorpusConformanceTest {
         Map<String, String> details = new TreeMap<>();
         Map<String, Integer> samples = new TreeMap<>();
         for (Path input : dijkstraSamples()) {
-            String rule = input.getParent().getParent().getFileName().toString();
+            String rule = CborDataset.ruleOf(DIJKSTRA_RULES.keySet(), input);
             samples.merge(rule, 1, Integer::sum);
             String id = rule + "/" + input.getFileName().toString().replace(INPUT, "");
             Miss miss = miss(DIJKSTRA_RULES.get(rule), input);
@@ -358,15 +360,11 @@ class CborCorpusConformanceTest {
         return HexFormat.of().parseHex(hex);
     }
 
-    private static Path dataset() {
-        return Path.of(System.getProperty("cbor.dataset"));
-    }
-
     private static List<Path> validSamples() throws IOException {
         List<Path> samples = new ArrayList<>();
         for (String rule : RULES.keySet()) {
             for (String category : List.of("valid", "manual-valid")) {
-                Path directory = dataset().resolve("conway").resolve(rule).resolve(category);
+                Path directory = CborDataset.rule("conway", rule).resolve(category);
                 if (Files.isDirectory(directory)) {
                     samples.addAll(files(directory, INPUT));
                 }
@@ -401,10 +399,10 @@ class CborCorpusConformanceTest {
 
     /** The usable Dijkstra samples of the rules a model covers. */
     private static List<Path> dijkstraSamples() throws IOException {
-        Path dijkstra = dataset().resolve("dijkstra");
-        return lines(DIJKSTRA_USABLE).stream().map(line -> line.substring(line.indexOf(' ') + 1))
-                .filter(path -> DIJKSTRA_RULES.containsKey(path.substring(0, path.indexOf('/'))))
-                .map(dijkstra::resolve).collect(Collectors.toList());
+        Path dijkstra = CborDataset.root().resolve("dijkstra");
+        return lines(DIJKSTRA_USABLE).stream().map(line -> dijkstra.resolve(line.substring(line.indexOf(' ') + 1)))
+                .filter(path -> CborDataset.ruleOf(DIJKSTRA_RULES.keySet(), path) != null)
+                .collect(Collectors.toList());
     }
 
     /** A minimal Dijkstra transaction, read in Dijkstra. */
