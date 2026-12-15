@@ -1,5 +1,7 @@
 package com.bloxbean.cardano.client.tools.chainparse;
 
+import com.bloxbean.cardano.client.common.cbor.CborSpan;
+import com.bloxbean.cardano.client.crypto.Blake2bUtil;
 import com.bloxbean.cardano.client.transaction.raw.RawBlock;
 import com.bloxbean.cardano.client.util.HexUtil;
 import com.bloxbean.cardano.yaci.core.protocol.chainsync.messages.Point;
@@ -7,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -84,6 +88,56 @@ class ChainParseCheckTest {
         assertEquals(state.processedBlocks, state.lastBlockNo);
         assertEquals(state.processedBlocks, State.resume(run.resolve("state.json"), Map.of()).processedBlocks);
         return state.processedBlocks;
+    }
+
+    @Test
+    void checksADijkstraBlockInTheUnifiedLayout() throws Exception {
+        // Musashi rc-2026w49 blocks: [8, [header, block_body]] with 12-item Leios headers (transaction-spec's
+        // dijkstra-vectors.json)
+        State state = new State();
+        Issues issues = new Issues(state, dir.resolve("issues.jsonl"), dir.resolve("failed-blocks"));
+        Checker checker = new Checker(state, issues, null, slot -> 0);
+        // The chain's block hashes: 31396's prev_hash is 31395's hash
+        Map<Integer, String> chainHashes = Map.of(
+                31395, "1f246918d375e967f7a6645e8c7d9905080dfbdb8706803fb26ad1b274c32afb",
+                31396, "81556ebf6fa867f3aded3544db21b2fe19e41854f31fdf587b8831b6bf4d2266");
+        for (int blockNo : new int[]{31395, 31396}) {
+            checker.block(HexUtil.decodeHexString(resource("/block/musashi-w49-" + blockNo + ".txt")));
+            assertEquals(blockNo, checker.blockNo);
+            assertEquals(chainHashes.get(blockNo), checker.blockHash);
+        }
+        assertEquals(Map.of(), state.issueCounts);
+        assertEquals(2, state.processedBlocks);
+    }
+
+    @Test
+    void checksTheTransactionsOfAUnifiedBlock() throws Exception {
+        // The header of Musashi block 31395 over a synthetic body: [[tx with aux data, invalid tx], null, null], each
+        // transaction [body, witnesses, aux / null, isValid] (ledger-cbor's DijkstraReaderTest). The header declares
+        // another body's hash, so body_hash is the one issue expected.
+        String inputs = "00" + "81" + "82" + "5820" + "22".repeat(32) + "05" + "01" + "80" + "02" + "1864";
+        String aux = "a100a0";
+        String auxHash = HexUtil.encodeHexString(Blake2bUtil.blake2bHash256(HexUtil.decodeHexString(aux)));
+        String vkeyWitness = "a1" + "00" + "81" + "82" + "5820" + "33".repeat(32) + "5840" + "44".repeat(64);
+        String withAux = "84" + "a4" + inputs + "07" + "5820" + auxHash + vkeyWitness + aux + "f5";
+        String invalid = "84" + "a3" + inputs + vkeyWitness + "f6" + "f4";
+        byte[] musashi = HexUtil.decodeHexString(resource("/block/musashi-w49-31395.txt"));
+        String header = HexUtil.encodeHexString(CborSpan.of(musashi).get(1).get(0).bytes());
+        byte[] block = HexUtil.decodeHexString("8208" + "82" + header + "83" + "82" + withAux + invalid + "f6" + "f6");
+
+        State state = new State();
+        Issues issues = new Issues(state, dir.resolve("issues.jsonl"), dir.resolve("failed-blocks"));
+        new Checker(state, issues, null, slot -> 0).block(block);
+
+        assertEquals(Map.of("body_hash", 1L), state.issueCounts);
+        assertEquals(2L, state.eras.get("Dijkstra").get("txs"));
+        assertEquals(1L, state.eras.get("Dijkstra").get("invalid_txs"));
+    }
+
+    private static String resource(String name) throws Exception {
+        try (InputStream in = ChainParseCheckTest.class.getResourceAsStream(name)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8).strip();
+        }
     }
 
     // A Conway block (era 7) numbered n at slot n: a Praos header body of 10 items, empty body and signature.

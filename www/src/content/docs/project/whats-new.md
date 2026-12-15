@@ -40,6 +40,22 @@ Merkle Patricia Forestry (MPF) and Jellyfish Merkle Tree (JMT), with RocksDB and
 - **Lower-level parsing:** stack-safe CBOR and Plutus data codecs, plus `RawTx` and `RawBlock` views that keep a transaction's original bytes.
 - **GraalVM:** reachability metadata now ships in the module jars.
 
+## Upgrading from 0.8.0-pre8 — Portable Schemas (`v1`)
+
+Portable TxFlow and TxPlan contracts have been promoted from `v1alpha1` to `v1`:
+
+- **TxFlow `api_version`:** update portable flow documents from `txflow.cardano-client.dev/v1alpha1` to `txflow.cardano-client.dev/v1` (`FlowSchemaVersion.V1`). Parsing a `v1alpha1` document fails with `TXFLOW_UNSUPPORTED_API_VERSION` and a hint to update to `v1`.
+- **Published JSON Schemas:** `txplan-v1.schema.json` (`$id`: `https://cardano-client.dev/schemas/txplan/v1`) and `txflow-v1.schema.json` (`$id`: `https://cardano-client.dev/schemas/txflow/v1`) replace the `v1alpha1` schema files and identifiers.
+- **TxPlan `tx.from_wallet` removed:** the field was never used to select a wallet. Strict and lenient TxPlan readers now reject it, and `TransactionDocument.TxContent.getFromWallet()` / `setFromWallet(String)` are removed. Use `from` for an address, or `from_ref` for a wallet registered in the `SignerRegistry`. Java code can still call `Tx.from(Wallet)`.
+- **Durable TxFlow / TxStream stores:** canonical execution fingerprints include `api_version`, so fingerprints computed under `v1alpha1` will not match `v1`. Drain and complete (or reset) pre-release durable TxFlow and TxStream stores before upgrading to stable 0.8.0.
+
+## Upgrading from 0.8.0-pre8 — ValidityPolicy & SecureBindingResolver
+
+Two unwired pre-release TxFlow APIs were removed before 0.8.0 stable:
+
+- **`ValidityPolicy` and `spec.execution.validity`:** `ValidityPolicy`, `FlowExecutionSettings.Builder#validityPolicy(...)`, `FlowExecutionPolicy.Builder#maxRequestedValidityWindow(...)`, `TXFLOW_POLICY_VALIDITY_PREFERENCE_CAPPED`, and the portable `spec.execution.validity` block were removed because they were never applied at runtime. Delete `spec.execution.validity` from portable definitions and use explicit slot bounds (`transaction.context.valid_from_slot` / `valid_to_slot`), `FlowExecutionPolicy` (`requireValidityInterval`, `maxValidityWindowSlots`), and `FlowRecoveryRequest#resubmitSafetyMargin(...)`.
+- **`SecureBindingResolver`:** Removed because it had no callers in the runtime (`FlowEngine` recovers attempts from persisted signed payloads via `SignedPayloadResolver`). Durable sensitive-binding redaction via `PersistedBinding#secureValueRef()` and `FlowExecutionRequest.Builder#secureBindingReference(...)` is unchanged.
+
 ## Upgrading from 0.8.0-pre8 — TxStream API Cleanup
 
 - **Store SPI package:** `TxStreamStateStore`, `TxStreamStoreCodec`, `TxStreamItemRecord`, `TxStreamBinding`, `BindingOutcome`, `TxStreamPlannedRecord`, `TxStreamStoredProjection`, and `StreamOwnershipLease` moved from `com.bloxbean.cardano.client.txflow.stream` to `com.bloxbean.cardano.client.txflow.stream.store`. The test-fixture conformance kit `TxStreamStateStoreContract` moved to `com.bloxbean.cardano.client.txflow.stream.store.contract`.

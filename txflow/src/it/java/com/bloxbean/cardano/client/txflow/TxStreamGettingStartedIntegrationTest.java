@@ -47,7 +47,7 @@ class TxStreamGettingStartedIntegrationTest {
         backend = new BFBackendService(YACI_BASE_URL, "dummy-project-id");
         sender = new Account(Networks.testnet(), DEFAULT_MNEMONIC, 930);
         receiver = new Account(Networks.testnet(), DEFAULT_MNEMONIC, 931);
-        assertTrue(YaciDevKitUtil.topupAndWait(sender.baseAddress(), 100, 2_000),
+        assertTrue(YaciDevKitUtil.topupAndWait(backend, sender.baseAddress(), 100, Duration.ofSeconds(60)),
                 "Yaci DevKit must fund the beginner sender account");
     }
 

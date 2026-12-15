@@ -13,8 +13,9 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * The BLS key of a Dijkstra pool registration, {@code [bls_pubkey : bytes .size 96, bls_possession_proof : bytes .size
- * 48]}. Lengths are not checked: the ledger judges them.
+ * The BLS key of a Dijkstra pool registration, {@code [bls_pubkey, bls_possession_proof]}: 96 and 48 bytes in
+ * cardano-ledger's CDDL, 192 and 96 bytes (uncompressed points) on the Leios release candidates (Musashi
+ * rc-2026w49). Lengths are not checked: the ledger judges them.
  * <p>
  * Experimental: Dijkstra is not final; this may change in any release.
  */
@@ -23,12 +24,12 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 @Builder
 public class BlsKey {
-    /** The 96-byte public key. */
+    /** The public key: 96 bytes, or 192 on the Leios release candidates. */
     @JsonSerialize(using = ByteArrayToHexSerializer.class)
     @JsonDeserialize(using = HexToByteArrayDeserializer.class)
     private byte[] publicKey;
 
-    /** The 48-byte proof of possession of its private key. */
+    /** The proof of possession of its private key: 48 bytes, or 96 on the Leios release candidates. */
     @JsonSerialize(using = ByteArrayToHexSerializer.class)
     @JsonDeserialize(using = HexToByteArrayDeserializer.class)
     private byte[] proofOfPossession;

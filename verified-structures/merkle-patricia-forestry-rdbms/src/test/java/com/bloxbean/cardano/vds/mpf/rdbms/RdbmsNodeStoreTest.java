@@ -1,5 +1,7 @@
 package com.bloxbean.cardano.vds.mpf.rdbms;
 
+import com.bloxbean.cardano.client.util.HexUtil;
+import com.bloxbean.cardano.vds.core.api.NodeStore;
 import com.bloxbean.cardano.vds.core.hash.Blake2b256;
 import com.bloxbean.cardano.vds.mpf.MpfTrie;
 import com.bloxbean.cardano.vds.rdbms.common.DbConfig;
@@ -10,8 +12,15 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -241,6 +250,70 @@ class RdbmsNodeStoreTest {
         trie.delete(bytes("key"));
         assertNull(trie.getRootHash(),
             "Root should return to null after deleting all data");
+    }
+
+    @Test
+    void concurrentReadsAreOptInAndOffInsideATransaction() {
+        assertFalse(store.supportsConcurrentReads(), "off by default");
+        RdbmsNodeStore optIn = new RdbmsNodeStore(dbConfig, (byte) 0x00, true);
+        assertTrue(optIn.supportsConcurrentReads());
+        optIn.withTransaction(() -> {
+            assertFalse(optIn.supportsConcurrentReads(), "transaction open on this thread");
+            return null;
+        });
+        assertTrue(optIn.supportsConcurrentReads());
+    }
+
+    @Test
+    void applyBatchWithConcurrentReadsMatchesPerKeyLoop() {
+        RdbmsNodeStore optIn = new RdbmsNodeStore(dbConfig, (byte) 0x00, true);
+        Random rnd = new Random(5);
+        List<MpfTrie.Mutation> base = new ArrayList<>();
+        List<MpfTrie.Mutation> batch = new ArrayList<>();
+        for (int i = 0; i < 400; i++) base.add(MpfTrie.Mutation.put(randomBytes(rnd, 16), randomBytes(rnd, 20)));
+        for (int i = 0; i < 400; i++) {
+            if (i % 5 == 0) batch.add(MpfTrie.Mutation.delete(base.get(i).getKey()));
+            else batch.add(MpfTrie.Mutation.put(randomBytes(rnd, 16), randomBytes(rnd, 20)));
+        }
+        MpfTrie reference = new MpfTrie(new MemoryNodeStore());
+        reference.applyBatch(base);
+        reference.applyBatch(batch);
+
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            MpfTrie trie = new MpfTrie(optIn);
+            trie.applyBatch(base);
+            trie.setParallelBatch(true);
+            trie.applyBatch(batch, pool);
+            assertArrayEquals(reference.getRootHash(), trie.getRootHash());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static final class MemoryNodeStore implements NodeStore {
+        private final Map<String, byte[]> nodes = new HashMap<>();
+
+        @Override
+        public byte[] get(byte[] hash) {
+            return nodes.get(HexUtil.encodeHexString(hash));
+        }
+
+        @Override
+        public void put(byte[] hash, byte[] nodeBytes) {
+            nodes.put(HexUtil.encodeHexString(hash), nodeBytes);
+        }
+
+        @Override
+        public void delete(byte[] hash) {
+            nodes.remove(HexUtil.encodeHexString(hash));
+        }
+    }
+
+    private static byte[] randomBytes(Random rnd, int length) {
+        byte[] b = new byte[length];
+        rnd.nextBytes(b);
+        return b;
     }
 
     private static byte[] bytes(String value) {
