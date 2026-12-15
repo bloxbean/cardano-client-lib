@@ -70,6 +70,14 @@ Two unwired pre-release TxFlow APIs were removed before 0.8.0 stable:
 - **`ValidityPolicy` and `spec.execution.validity`:** `ValidityPolicy`, `FlowExecutionSettings.Builder#validityPolicy(...)`, `FlowExecutionPolicy.Builder#maxRequestedValidityWindow(...)`, `TXFLOW_POLICY_VALIDITY_PREFERENCE_CAPPED`, and the portable `spec.execution.validity` block were removed because they were never applied at runtime. Delete `spec.execution.validity` from portable definitions and use explicit slot bounds (`transaction.context.valid_from_slot` / `valid_to_slot`), `FlowExecutionPolicy` (`requireValidityInterval`, `maxValidityWindowSlots`), and `FlowRecoveryRequest#resubmitSafetyMargin(...)`.
 - **`SecureBindingResolver`:** Removed because it had no callers in the runtime (`FlowEngine` recovers attempts from persisted signed payloads via `SignedPayloadResolver`). Durable sensitive-binding redaction via `PersistedBinding#secureValueRef()` and `FlowExecutionRequest.Builder#secureBindingReference(...)` is unchanged.
 
+## Upgrading from 0.8.0-pre8 — TxStream API Cleanup
+
+- **Store SPI package:** `TxStreamStateStore`, `TxStreamStoreCodec`, `TxStreamItemRecord`, `TxStreamBinding`, `BindingOutcome`, `TxStreamPlannedRecord`, `TxStreamStoredProjection`, and `StreamOwnershipLease` moved from `com.bloxbean.cardano.client.txflow.stream` to `com.bloxbean.cardano.client.txflow.stream.store`. The test-fixture conformance kit `TxStreamStateStoreContract` moved to `com.bloxbean.cardano.client.txflow.stream.store.contract`.
+- **Record-style accessors (`getX()` → `x()`):** `TxWorkItem`, `TxStreamItemResult`, `EmitResult`, `WindowPolicy`, `TxStreamException` (`code()`), `TxStreamDuplicateItemException` (`itemId()`), and `TxFlowStream` (`itemStatus(String)`, `batchStatus(String)`, `stats()`) now use Java 17 record-style accessors consistently across the package.
+- **Factory rename:** `EmitResult.conflict(TxStreamDuplicateItemException)` is now `EmitResult.conflicted(...)`, matching `rejected(...)`.
+- **Removed deprecated alias:** `LanePolicy.byFundingAddress()` was removed; use `LanePolicy.byFundingSource()`.
+- **Encapsulated in-memory durable store:** `InMemoryDurableTxStreamStore` is now package-private; construct it via `TxStreamStateStore.inMemoryDurable()`.
+
 ## Gradle dependencies
 
 ```gradle
