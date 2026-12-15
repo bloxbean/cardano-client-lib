@@ -49,6 +49,20 @@ Portable TxFlow and TxPlan contracts have been promoted from `v1alpha1` to `v1`:
 - **TxPlan `tx.from_wallet` removed:** the field was never used to select a wallet. Strict and lenient TxPlan readers now reject it, and `TransactionDocument.TxContent.getFromWallet()` / `setFromWallet(String)` are removed. Use `from` for an address, or `from_ref` for a wallet registered in the `SignerRegistry`. Java code can still call `Tx.from(Wallet)`.
 - **Durable TxFlow / TxStream stores:** canonical execution fingerprints include `api_version`, so fingerprints computed under `v1alpha1` will not match `v1`. Drain and complete (or reset) pre-release durable TxFlow and TxStream stores before upgrading to stable 0.8.0.
 
+## Upgrading from 0.8.0-pre8 — TxFlow Legacy API Removals
+
+The legacy pre-release TxFlow execution facade and deprecated config forwarding classes have been removed in favor of `FlowEngine` (and managed `FlowRuntime`):
+
+| Removed legacy API | Replacement |
+|---|---|
+| `FlowExecutor.execute(...)` / `executeSync(...)` | `FlowEngine.start(FlowExecutionRequest)` / `executeSync(FlowExecutionRequest)` (or `FlowRuntime`) |
+| `FlowHandle` | `FlowExecutionHandle` |
+| `FlowExecutor.resume(...)` / `resumeSync(...)` | `FlowEngine.recover(FlowRecoveryRequest)` |
+| `txflow.exec.store.*` (`FlowStateStore`, `InMemoryFlowStateStore`, snapshots) | `txflow.store.FlowExecutionStore` (`InMemoryFlowExecutionStore`, `RdbmsFlowExecutionStore`) |
+| `txflow.exec.registry.*` (`FlowRegistry`, `InMemoryFlowRegistry`, `FlowLifecycleListener`) | Track executions by `executionId`, `FlowExecutionHandle` events, and `FlowExecutionStore` |
+| `FlowExecutor.withExecutor(...)` | `FlowEngine.Builder.executor(...)` (plus `maintenanceExecutor(...)` in durable mode) |
+| `txflow.FlowExecutionSettings` / `txflow.exec.ConfirmationConfig` | `txflow.config.FlowExecutionSettings` / `txflow.config.ConfirmationConfig` |
+
 ## Upgrading from 0.8.0-pre8 — ValidityPolicy & SecureBindingResolver
 
 Two unwired pre-release TxFlow APIs were removed before 0.8.0 stable:
