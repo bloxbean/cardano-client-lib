@@ -59,13 +59,13 @@ and preferably an application-managed `DataSource` or connection pool.
 
 ## Portable definition
 
-Portable documents use `txflow.cardano-client.dev/v1alpha1`. Each step embeds the QuickTx
+Portable documents use `txflow.cardano-client.dev/v1`. Each step embeds the QuickTx
 single-transaction projection (`tx` plus optional `context`). During compilation, TxFlow wraps
 that projection in a QuickTx `TransactionDocument` and creates a fresh, one-transaction executable
 `TxPlan`; it is not a second independent transaction definition.
 
 ```yaml
-api_version: txflow.cardano-client.dev/v1alpha1
+api_version: txflow.cardano-client.dev/v1
 kind: TxFlow
 metadata:
   name: send-payment
@@ -105,14 +105,14 @@ spec:
 earlier step, name the output and consume it with `flow_output`; ordering alone does not select a
 UTxO.
 
-The published `quicktx-transaction-v1alpha1.schema.json` describes the embedded projection backed
+The published `txplan-v1.schema.json` describes the embedded projection backed
 by `TransactionDocument.TxContent` and `TransactionDocument.TxContext`. It should not be described
 as a full schema for every programmatic `TxIntent`: some intent implementations do not yet have
 portable JSON/YAML entries. Treat the portable schema and codec as the source of truth for what can
 be authored in a document.
 
-The historical `tx.from_wallet` field is parsed for schema compatibility but is not materialized by
-the current QuickTx `TxPlan` projection. Compilation rejects it with
+The historical `tx.from_wallet` field is not part of the TxPlan schema and is not materialized by
+QuickTx; the standalone readers reject it too. Compilation rejects it with
 `TXFLOW_TRANSACTION_FROM_WALLET_UNSUPPORTED`; use `tx.from_ref` and an application resource resolver.
 Portable compilation also rejects fields unknown to the concrete QuickTx transaction or intent
 model with `TXFLOW_TRANSACTION_FIELD_UNKNOWN` and runs the intent's existing model validation before
@@ -388,7 +388,7 @@ point:
 | Portable definition values | `txflow.model` | parameter declarations, bindings, transaction templates, output selectors |
 | Compilation | `txflow.compile` | binding, policy/resource preflight, fresh per-run `TxPlan` materialization, fingerprints |
 | Runtime | `txflow.exec` | request admission, spending coordination, execution, events, results, error mapping |
-| Requested/server policy | `txflow.config` | confirmation, retry, rollback, validity, and host-enforced limits |
+| Requested/server policy | `txflow.config` | confirmation, retry, rollback, and host-enforced limits |
 | Logical resources | `txflow.resource` | normalized references, public descriptors, capabilities, contention identities |
 | Durable contract | `txflow.store` | snapshots, attempts, journals, idempotency, leases, fences, store codec |
 | Reconciliation | `txflow.recovery` | attempt selection, signed-payload verification, chain observation, safe resubmission |

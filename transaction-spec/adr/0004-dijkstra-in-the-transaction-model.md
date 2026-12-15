@@ -60,6 +60,8 @@ Yaci's models (ADR 0003 Q7), and everything Leios-specific.
 As ADR 0003 D4a: cardano-ledger `95b369053fd32422695a81fb7d5289d6dd35eee2` (cardano-ledger-dijkstra 0.5.0.0, equal
 codecs to 0.4.0.0 in cardano-node 11.2.0), with file and line citations in the tables. Test vectors as ADR 0003 D4a.
 
+> Re-pinned 2026-12-11 to ledger 4c43974d0e / dataset f8b238b4 (PR #767).
+
 ## 5. Decisions
 
 ### D1. Dijkstra is chosen by era, and only by era

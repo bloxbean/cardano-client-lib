@@ -31,7 +31,7 @@ portable YAML or JSON
 ## Requirements and status
 
 - Java 17 is the build and runtime baseline.
-- `txflow.cardano-client.dev/v1alpha1` is the current portable document contract.
+- `txflow.cardano-client.dev/v1` is the current portable document contract.
 - `TxFlowCodec`, `FlowExecutionRequest`, and `FlowEngine` are the canonical APIs for new code.
   `FlowRuntime` wraps an ordinary `FlowEngine`, with no store, policy, or catalog.
 - With `FlowEngine`, applications provide and own executors, and Java 21 applications may pass a

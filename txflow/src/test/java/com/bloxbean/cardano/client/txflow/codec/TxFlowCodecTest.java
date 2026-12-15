@@ -34,7 +34,7 @@ class TxFlowCodecTest {
     private final TxFlowCodec codec = TxFlowCodec.standard();
 
     private static final String PORTABLE = """
-            api_version: txflow.cardano-client.dev/v1alpha1
+            api_version: txflow.cardano-client.dev/v1
             kind: TxFlow
             metadata:
               name: pay
@@ -80,7 +80,7 @@ class TxFlowCodecTest {
     @Test
     void portableFundingRelationshipRoundTripsCanonically() {
         String source = """
-                api_version: txflow.cardano-client.dev/v1alpha1
+                api_version: txflow.cardano-client.dev/v1
                 kind: TxFlow
                 metadata: {name: chained}
                 spec:
@@ -96,10 +96,33 @@ class TxFlowCodecTest {
         assertEquals(List.of("first"), parsed.getSteps().get(1).getFundingFrom());
 
         String json = codec.write(parsed,
-                FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1ALPHA1));
+                FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1));
         assertTrue(json.contains("funding_from"));
         assertEquals(List.of("first"), codec.parse(json, FlowParseOptions.serverDefaults())
                 .requireFlow().getSteps().get(1).getFundingFrom());
+    }
+
+    @Test
+    void v1alpha1ApiVersionReportsActionableMigrationHint() {
+        String source = """
+                api_version: txflow.cardano-client.dev/v1alpha1
+                kind: TxFlow
+                metadata: {name: legacy-preview}
+                spec:
+                  steps:
+                    - id: first
+                      transaction: {tx: {intents: []}}
+                """;
+
+        FlowParseResult result = codec.parse(source, FlowParseOptions.serverDefaults());
+        assertTrue(result.hasErrors());
+        assertEquals(1, result.getDiagnostics().size());
+        FlowDiagnostic diagnostic = result.getDiagnostics().get(0);
+        assertEquals("TXFLOW_UNSUPPORTED_API_VERSION", diagnostic.code());
+        assertEquals("$.api_version", diagnostic.documentPath());
+        assertEquals(
+                "Unsupported api_version: txflow.cardano-client.dev/v1alpha1; update to txflow.cardano-client.dev/v1",
+                diagnostic.message());
     }
 
     @Test
@@ -114,14 +137,14 @@ class TxFlowCodecTest {
                 flow.getExecutionSettings().getChainingMode());
         assertEquals(3, flow.getExecutionSettings().getConfirmationConfig().getMinConfirmations());
 
-        String yaml = codec.write(flow, FlowWriteOptions.of(FlowFormat.YAML, FlowSchemaVersion.V1ALPHA1));
-        String json = codec.write(flow, FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1ALPHA1));
+        String yaml = codec.write(flow, FlowWriteOptions.of(FlowFormat.YAML, FlowSchemaVersion.V1));
+        String json = codec.write(flow, FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1));
 
         assertFalse(codec.parse(yaml, FlowParseOptions.serverDefaults()).hasErrors());
         assertFalse(codec.parse(json, FlowParseOptions.serverDefaults()).hasErrors());
         assertEquals(json, codec.write(codec.parse(json, FlowParseOptions.serverDefaults())
                         .requireFlow(),
-                FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1ALPHA1)));
+                FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1)));
     }
 
     @Test
@@ -280,7 +303,7 @@ class TxFlowCodecTest {
             TxFlow flow = codec.parse(withConfirmationPreset(preset),
                     FlowParseOptions.serverDefaults()).requireFlow();
             FlowWriteOptions jsonOptions = FlowWriteOptions.of(
-                    FlowFormat.JSON, FlowSchemaVersion.V1ALPHA1);
+                    FlowFormat.JSON, FlowSchemaVersion.V1);
             String first = codec.write(flow, jsonOptions);
             JsonNode written = new ObjectMapper().readTree(first);
             JsonNode emittedPreset = written.at("/spec/execution/confirmation/preset");
@@ -339,14 +362,14 @@ class TxFlowCodecTest {
                     .rollbackPolicy(policy).build());
 
             String first = codec.write(flow,
-                    FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1ALPHA1));
+                    FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1));
             JsonNode root = new ObjectMapper().readTree(first);
             String encodedAction = root.at("/spec/execution/rollback/action").asText();
             assertTrue(schemaActions.contains(encodedAction), encodedAction);
 
             String second = codec.write(codec.parse(first, FlowParseOptions.serverDefaults())
                             .requireFlow(),
-                    FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1ALPHA1));
+                    FlowWriteOptions.of(FlowFormat.JSON, FlowSchemaVersion.V1));
             assertEquals(first, second, encodedAction);
         }
     }
@@ -420,7 +443,7 @@ class TxFlowCodecTest {
         assertTrue(multiple.getDiagnostics().get(0).message().contains("Multiple documents"));
 
         String duplicateJson = """
-                {"api_version":"txflow.cardano-client.dev/v1alpha1",
+                {"api_version":"txflow.cardano-client.dev/v1",
                  "kind":"TxFlow", "kind":"TxFlow",
                  "metadata":{"name":"duplicate"},
                  "spec":{"steps":[{"id":"one","transaction":{"tx":{"intents":[]}}}]}}
@@ -482,7 +505,7 @@ class TxFlowCodecTest {
     @Test
     void yamlNestingDepthLimitIsEnforced() {
         StringBuilder deeplyNested = new StringBuilder("""
-                api_version: txflow.cardano-client.dev/v1alpha1
+                api_version: txflow.cardano-client.dev/v1
                 kind: TxFlow
                 metadata: {name: deeply-nested}
                 spec:
@@ -631,7 +654,7 @@ class TxFlowCodecTest {
         assertTrue(multiple.hasErrors());
 
         String duplicateJson = """
-                {"api_version":"txflow.cardano-client.dev/v1alpha1",
+                {"api_version":"txflow.cardano-client.dev/v1",
                  "kind":"TxFlow", "kind":"TxFlow",
                  "metadata":{"name":"duplicate"},
                  "spec":{"steps":[{"id":"one","transaction":{"tx":{"intents":[]}}}]}}
@@ -657,7 +680,7 @@ class TxFlowCodecTest {
     }
 
     @Test
-    void portableRollbackRetryAndValiditySettingsRoundTripWithoutLoss() {
+    void portableRollbackAndRetrySettingsRoundTripWithoutLoss() {
         String source = PORTABLE.replace("    retry:\n", """
                     rollback:
                       action: RECONCILE_AND_REBUILD
@@ -666,9 +689,6 @@ class TxFlowCodecTest {
                       max_recovery_cycles: 4
                       reinclusion_window: 90s
                       minimum_consistent_absence_observations: 3
-                    validity:
-                      window: 2h
-                      resubmit_safety_margin: 60
                     retry:
                 """).replace("      max_delay: 20s",
                 "      max_delay: 20s\n      jitter: 0.15");
@@ -678,16 +698,35 @@ class TxFlowCodecTest {
         assertEquals(4, flow.getExecutionSettings().getRollbackPolicy().maxRecoveryCycles());
         assertEquals(3, flow.getExecutionSettings().getRollbackPolicy()
                 .minimumConsistentAbsenceObservations());
-        assertEquals(60, flow.getExecutionSettings().getValidityPolicy().resubmitSafetyMargin());
         assertEquals(0.15, flow.getExecutionSettings().getRetryPolicy().getJitterFactor());
 
         String encoded = codec.write(flow,
-                FlowWriteOptions.of(FlowFormat.YAML, FlowSchemaVersion.V1ALPHA1));
+                FlowWriteOptions.of(FlowFormat.YAML, FlowSchemaVersion.V1));
         TxFlow reparsed = codec.parse(encoded, FlowParseOptions.serverDefaults()).requireFlow();
         assertEquals(flow.getExecutionSettings().getRollbackPolicy(),
                 reparsed.getExecutionSettings().getRollbackPolicy());
-        assertEquals(flow.getExecutionSettings().getValidityPolicy(),
-                reparsed.getExecutionSettings().getValidityPolicy());
+    }
+
+    @Test
+    void executionValidityFieldIsHandledByUnknownFieldPolicy() {
+        String source = PORTABLE.replace("    retry:\n", """
+                    validity:
+                      window: 2h
+                      resubmit_safety_margin: 60
+                    retry:
+                """);
+        FlowParseResult rejected = codec.parse(source, FlowParseOptions.serverDefaults());
+        assertTrue(rejected.hasErrors(), rejected.getDiagnostics().toString());
+        assertTrue(rejected.getDiagnostics().stream().anyMatch(diagnostic ->
+                diagnostic.code().equals("TXFLOW_UNKNOWN_FIELD")
+                        && diagnostic.documentPath().equals("$.spec.execution.validity")));
+
+        FlowParseResult warned = codec.parse(source, FlowParseOptions.builder()
+                .unknownFieldPolicy(UnknownFieldPolicy.WARN).build());
+        assertFalse(warned.hasErrors(), warned.getDiagnostics().toString());
+        assertTrue(warned.getDiagnostics().stream().anyMatch(diagnostic ->
+                diagnostic.code().equals("TXFLOW_UNKNOWN_FIELD")
+                        && diagnostic.documentPath().equals("$.spec.execution.validity")));
     }
 
     @Test
@@ -698,18 +737,12 @@ class TxFlowCodecTest {
                       reinclusion_window: -1s
                     retry:
                 """);
-        String validity = PORTABLE.replace("    retry:\n", """
-                    validity:
-                      window: -1s
-                    retry:
-                """);
         String[] invalidDocuments = {
                 PORTABLE.replace("check_interval: 1s", "check_interval: -1s"),
                 PORTABLE.replace("timeout: 2m", "timeout: -2m"),
                 PORTABLE.replace("initial_delay: 1s", "initial_delay: -1s"),
                 PORTABLE.replace("max_delay: 20s", "max_delay: -20s"),
-                rollback,
-                validity
+                rollback
         };
 
         for (String source : invalidDocuments) {
@@ -765,7 +798,7 @@ class TxFlowCodecTest {
 
     private Set<String> rollbackActionsFromSchema() throws Exception {
         try (InputStream stream = getClass().getResourceAsStream(
-                "/schema/txflow-v1alpha1.schema.json")) {
+                "/schema/txflow-v1.schema.json")) {
             JsonNode values = new ObjectMapper().readTree(stream)
                     .at("/$defs/rollback/properties/action/enum");
             Set<String> actions = new HashSet<>();
@@ -779,7 +812,7 @@ class TxFlowCodecTest {
 
     private Set<String> confirmationPresetsFromSchema() throws Exception {
         try (InputStream stream = getClass().getResourceAsStream(
-                "/schema/txflow-v1alpha1.schema.json")) {
+                "/schema/txflow-v1.schema.json")) {
             JsonNode values = new ObjectMapper().readTree(stream)
                     .at("/$defs/confirmation/properties/preset/enum");
             Set<String> presets = new HashSet<>();
@@ -807,6 +840,6 @@ class TxFlowCodecTest {
     }
 
     private FlowWriteOptions portableYaml() {
-        return FlowWriteOptions.of(FlowFormat.YAML, FlowSchemaVersion.V1ALPHA1);
+        return FlowWriteOptions.of(FlowFormat.YAML, FlowSchemaVersion.V1);
     }
 }

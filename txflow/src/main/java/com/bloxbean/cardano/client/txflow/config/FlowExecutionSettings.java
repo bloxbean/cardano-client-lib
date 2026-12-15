@@ -29,20 +29,17 @@ public final class FlowExecutionSettings {
     private final RollbackStrategy rollbackStrategy;
     private final RetryPolicy retryPolicy;
     private final RollbackPolicy rollbackPolicy;
-    private final ValidityPolicy validityPolicy;
 
     private FlowExecutionSettings(ChainingMode chainingMode,
                                   ConfirmationConfig confirmationConfig,
                                   RollbackStrategy rollbackStrategy,
                                   RetryPolicy retryPolicy,
-                                  RollbackPolicy rollbackPolicy,
-                                  ValidityPolicy validityPolicy) {
+                                  RollbackPolicy rollbackPolicy) {
         this.chainingMode = chainingMode;
         this.confirmationConfig = confirmationConfig;
         this.rollbackStrategy = rollbackStrategy;
         this.retryPolicy = retryPolicy;
         this.rollbackPolicy = rollbackPolicy;
-        this.validityPolicy = validityPolicy;
     }
 
     /**
@@ -74,8 +71,7 @@ public final class FlowExecutionSettings {
                 .confirmationConfig(confirmationConfig)
                 .rollbackStrategy(rollbackStrategy)
                 .retryPolicy(retryPolicy)
-                .rollbackPolicy(rollbackPolicy)
-                .validityPolicy(validityPolicy);
+                .rollbackPolicy(rollbackPolicy);
     }
 
     /**
@@ -88,8 +84,7 @@ public final class FlowExecutionSettings {
                 || confirmationConfig != null
                 || rollbackStrategy != null
                 || retryPolicy != null
-                || rollbackPolicy != null
-                || validityPolicy != null;
+                || rollbackPolicy != null;
     }
 
     /** Explicit builder kept stable as part of the public configuration API. */
@@ -99,7 +94,6 @@ public final class FlowExecutionSettings {
         private RollbackStrategy rollbackStrategy;
         private RetryPolicy retryPolicy;
         private RollbackPolicy rollbackPolicy;
-        private ValidityPolicy validityPolicy;
 
         /** Creates a builder with every flow-level request unset. */
         public FlowExecutionSettingsBuilder() {
@@ -164,24 +158,13 @@ public final class FlowExecutionSettings {
         }
 
         /**
-         * Requests transaction validity-window preferences.
-         *
-         * @param value validity policy, or {@code null} to leave it unset
-         * @return this builder
-         */
-        public FlowExecutionSettingsBuilder validityPolicy(ValidityPolicy value) {
-            this.validityPolicy = value;
-            return this;
-        }
-
-        /**
          * Creates a settings snapshot containing the requested values.
          *
          * @return flow execution settings
          */
         public FlowExecutionSettings build() {
             return new FlowExecutionSettings(chainingMode, confirmationConfig,
-                    rollbackStrategy, retryPolicy, rollbackPolicy, validityPolicy);
+                    rollbackStrategy, retryPolicy, rollbackPolicy);
         }
     }
 }

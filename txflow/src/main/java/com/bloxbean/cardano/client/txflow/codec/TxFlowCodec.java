@@ -20,7 +20,6 @@ import com.bloxbean.cardano.client.txflow.config.RollbackAction;
 import com.bloxbean.cardano.client.txflow.config.RollbackMonitoringHorizon;
 import com.bloxbean.cardano.client.txflow.config.RollbackPolicy;
 import com.bloxbean.cardano.client.txflow.config.RollbackRebuildScope;
-import com.bloxbean.cardano.client.txflow.config.ValidityPolicy;
 import com.bloxbean.cardano.client.txflow.internal.DurationCodec;
 import com.bloxbean.cardano.client.txflow.yaml.FlowDocument;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -64,8 +63,8 @@ import java.util.regex.Pattern;
  * reused.</p>
  */
 public final class TxFlowCodec {
-    /** API-version identifier emitted and accepted for the portable v1alpha1 contract. */
-    public static final String PORTABLE_API_VERSION = "txflow.cardano-client.dev/v1alpha1";
+    /** API-version identifier emitted and accepted for the portable v1 contract. */
+    public static final String PORTABLE_API_VERSION = "txflow.cardano-client.dev/v1";
     private static final Pattern LEGACY_EXPRESSION = Pattern.compile("\\$\\{(?!\\{)");
     private static final Set<String> CONFIRMATION_PRESETS =
             Set.of("defaults", "devnet", "testnet", "quick");
@@ -187,7 +186,7 @@ public final class TxFlowCodec {
             }
             collectLegacyUnusedFilters(root, diagnostics);
             diagnostics.add(new FlowDiagnostic("TXFLOW_LEGACY_FORMAT", DiagnosticSeverity.WARNING,
-                    "Legacy TxFlow format should be migrated to v1alpha1", "$", null, null, null));
+                    "Legacy TxFlow format should be migrated to v1", "$", null, null, null));
             return new FlowParseResult(legacy, diagnostics);
         } catch (Exception e) {
             diagnostics.add(parseDiagnostic(e));
@@ -204,8 +203,10 @@ public final class TxFlowCodec {
         }
         String apiVersion = root.path("api_version").asText();
         if (!options.getSupportedApiVersions().contains(apiVersion)) {
-            diagnostics.add(FlowDiagnostic.error("TXFLOW_UNSUPPORTED_API_VERSION",
-                    "Unsupported api_version: " + apiVersion, "$.api_version"));
+            String message = "txflow.cardano-client.dev/v1alpha1".equals(apiVersion)
+                    ? "Unsupported api_version: txflow.cardano-client.dev/v1alpha1; update to " + PORTABLE_API_VERSION
+                    : "Unsupported api_version: " + apiVersion;
+            diagnostics.add(FlowDiagnostic.error("TXFLOW_UNSUPPORTED_API_VERSION", message, "$.api_version"));
             return new FlowParseResult(null, diagnostics);
         }
         if (!"TxFlow".equals(root.path("kind").asText())) {
@@ -289,12 +290,12 @@ public final class TxFlowCodec {
                 step.outputs.forEach((name, output) -> {
                     if (output.select == null || output.select.outputIndex == null) {
                         diagnostics.add(FlowDiagnostic.error("TXFLOW_OUTPUT_SELECTOR_REQUIRED",
-                                "v1alpha1 output selectors require output_index",
+                                "v1 output selectors require output_index",
                                 "$.spec.steps[" + step.id + "].outputs." + name));
                     } else {
                         if (!"exactly_one".equals(output.expect)) {
                             diagnostics.add(FlowDiagnostic.error("TXFLOW_OUTPUT_EXPECT_UNSUPPORTED",
-                                    "v1alpha1 requires expect: exactly_one",
+                                    "v1 requires expect: exactly_one",
                                     "$.spec.steps[" + step.id + "].outputs." + name + ".expect"));
                             return;
                         }
@@ -496,13 +497,6 @@ public final class TxFlowCodec {
                 retryBuilder.jitterFactor(retry.get("jitter").doubleValue());
             builder.retryPolicy(retryBuilder.build());
         }
-        JsonNode validity = node.get("validity");
-        if (validity != null && validity.hasNonNull("window")) {
-            builder.validityPolicy(new ValidityPolicy(
-                    parseDuration(validity.get("window").asText(), "window"),
-                    validity.hasNonNull("resubmit_safety_margin")
-                            ? validity.get("resubmit_safety_margin").longValue() : 0));
-        }
         return builder.build();
     }
 
@@ -533,12 +527,6 @@ public final class TxFlowCodec {
             retry.put("initial_delay", formatDuration(settings.getRetryPolicy().getInitialDelay()));
             retry.put("max_delay", formatDuration(settings.getRetryPolicy().getMaxDelay()));
             retry.put("jitter", settings.getRetryPolicy().getJitterFactor());
-        }
-        if (settings.getValidityPolicy() != null) {
-            ObjectNode validity = node.putObject("validity");
-            validity.put("window", formatDuration(settings.getValidityPolicy().window()));
-            validity.put("resubmit_safety_margin",
-                    settings.getValidityPolicy().resubmitSafetyMargin());
         }
         return node;
     }
@@ -796,15 +784,6 @@ public final class TxFlowCodec {
                 addTypeError(diagnostics, "$.spec.execution.retry.jitter", "finite number");
             }
         }
-
-        JsonNode validity = validateObject(execution, "validity",
-                "$.spec.execution.validity", diagnostics);
-        if (validity != null) {
-            requireField(validity, "window", "$.spec.execution.validity.window", diagnostics);
-            validateDuration(validity, "window", "$.spec.execution.validity.window", diagnostics);
-            validateInteger(validity, "resubmit_safety_margin",
-                    "$.spec.execution.validity.resubmit_safety_margin", diagnostics, true);
-        }
     }
 
     private JsonNode validateObject(JsonNode parent, String field, String path,
@@ -1007,7 +986,7 @@ public final class TxFlowCodec {
                 "type", "required", "default", "minimum", "maximum", "max_length", "sensitive"));
         JsonNode execution = spec.path("execution");
         warnUnknown(execution, "$.spec.execution", diagnostics, policy,
-                "mode", "confirmation", "rollback", "retry", "validity");
+                "mode", "confirmation", "rollback", "retry");
         warnUnknown(execution.path("confirmation"), "$.spec.execution.confirmation", diagnostics, policy,
                 "preset", "min_confirmations", "check_interval", "timeout");
         warnUnknown(execution.path("rollback"), "$.spec.execution.rollback", diagnostics, policy,
@@ -1015,8 +994,6 @@ public final class TxFlowCodec {
                 "reinclusion_window", "minimum_consistent_absence_observations");
         warnUnknown(execution.path("retry"), "$.spec.execution.retry", diagnostics, policy,
                 "max_attempts", "backoff", "initial_delay", "max_delay", "jitter");
-        warnUnknown(execution.path("validity"), "$.spec.execution.validity", diagnostics, policy,
-                "window", "resubmit_safety_margin");
         JsonNode steps = spec.path("steps");
         for (int i = 0; i < steps.size(); i++) {
             JsonNode step = steps.get(i);

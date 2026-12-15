@@ -438,10 +438,21 @@ public final class RawProtocolParamUpdate {
     /**
      * Experimental: Dijkstra is not final; this may change in any release.
      *
-     * @return the fee per multi-asset policy id in reference inputs (key 55)
+     * @return the fee per byte of multi-asset overhead in reference inputs (key 55,
+     * {@code refInputsCostPerMultiAssetByte})
      */
+    public Optional<BigInteger> refInputsCostPerMultiAssetByte() {
+        return coin(since(ProtocolParamField.REF_INPUTS_COST_PER_MULTI_ASSET_BYTE));
+    }
+
+    /**
+     * @return key 55, as {@link #refInputsCostPerMultiAssetByte()}
+     * @deprecated cardano-ledger renamed key 55 and made it a cost per byte; use
+     * {@link #refInputsCostPerMultiAssetByte()}
+     */
+    @Deprecated(since = "0.8.0", forRemoval = true)
     public Optional<BigInteger> refInputsCostPerMultiAssetPolicy() {
-        return coin(since(ProtocolParamField.REF_INPUTS_COST_PER_MULTI_ASSET_POLICY));
+        return refInputsCostPerMultiAssetByte();
     }
 
     /**

@@ -7,6 +7,7 @@ import com.bloxbean.cardano.client.spec.Era;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * A block header as received, {@code [header_body, body_signature]}, in any {@link HeaderLayout} (ADR 0003 D4, D4a).
@@ -122,11 +123,28 @@ public final class RawHeader {
     }
 
     /**
-     * @return the block hash: {@code blake2b256} of the header's original bytes, as the ledger keeps and hashes them
-     * ({@code MemoBytes} in {@code Praos/BlockHeader.hs} and {@code TPraos/BlockHeader.hs} of {@code cardano-protocol})
+     * The block hash, as the ledger computes it for the header's layout:
+     * <ul>
+     *     <li>to Conway, and a 10-item Dijkstra header (cardano-node 11.2): {@code blake2b256} of the header's
+     *     original bytes ({@code MemoBytes} in {@code Praos/BlockHeader.hs} and {@code TPraos/BlockHeader.hs} of
+     *     {@code cardano-protocol});</li>
+     *     <li>a 12-item Leios header: {@code blake2b256} of the header body's original bytes followed by the raw KES
+     *     signature, without the enclosing array or the signature's byte-string head ({@code SafeToHash} in
+     *     {@code Leios/BlockHeader.hs} of {@code cardano-protocol}, since cardano-ledger {@code 40ab7c1582}).
+     *     Experimental: Dijkstra is not final; this may change in any release.</li>
+     * </ul>
+     *
+     * @return the block hash
      */
     public byte[] hash() {
-        return Blake2bUtil.blake2bHash256(span.bytes());
+        if (layout != HeaderLayout.NESTED_12)
+            return Blake2bUtil.blake2bHash256(span.bytes());
+        byte[] body = bodySpan().bytes();
+        byte[] signature = bodySignature();
+        byte[] hashed = new byte[body.length + signature.length];
+        System.arraycopy(body, 0, hashed, 0, body.length);
+        System.arraycopy(signature, 0, hashed, body.length, signature.length);
+        return Blake2bUtil.blake2bHash256(hashed);
     }
 
     /**
@@ -239,6 +257,27 @@ public final class RawHeader {
      */
     public long protocolMinor() {
         return number(body.group(FieldType.PROTOCOL_VERSION), FieldType.MINOR_PROTOCOL_VERSION, 0);
+    }
+
+    /**
+     * Experimental: Dijkstra is not final; this may change in any release.
+     *
+     * @return {@code highest_supported_major_version} of a 12-item Leios header's {@code header_version_info}: the
+     * highest major protocol version the block's producer supports, not the chain's; empty in any other layout, whose
+     * pair is the protocol version ({@link #protocolMajor()})
+     */
+    public OptionalLong highestSupportedMajorVersion() {
+        return layout == HeaderLayout.NESTED_12 ? OptionalLong.of(protocolMajor()) : OptionalLong.empty();
+    }
+
+    /**
+     * Experimental: Dijkstra is not final; this may change in any release.
+     *
+     * @return {@code self_reported_software_tag} of a 12-item Leios header's {@code header_version_info}, which the
+     * block's producer reports about its software; empty in any other layout ({@link #protocolMinor()})
+     */
+    public OptionalLong selfReportedSoftwareTag() {
+        return layout == HeaderLayout.NESTED_12 ? OptionalLong.of(protocolMinor()) : OptionalLong.empty();
     }
 
     /**
