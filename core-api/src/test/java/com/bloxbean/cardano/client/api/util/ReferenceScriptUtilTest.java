@@ -7,6 +7,7 @@ import com.bloxbean.cardano.client.exception.CborSerializationException;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV1Script;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV2Script;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV4Script;
 import com.bloxbean.cardano.client.transaction.spec.Transaction;
 import com.bloxbean.cardano.client.transaction.spec.TransactionBody;
 import com.bloxbean.cardano.client.transaction.spec.TransactionInput;
@@ -233,6 +234,19 @@ class ReferenceScriptUtilTest {
 
         assertThat(script).isInstanceOf(PlutusV3Script.class);
         assertThat(script).isEqualTo(plutusScript);
+    }
+
+    @Test
+    void deserializeScriptRef_plutusV4() throws Exception {
+        var script = PlutusV4Script.builder().type("PlutusScriptV4").cborHex("46450102002499").build();
+        byte[] encoded = script.scriptRefBytes();
+        assertThat(encoded).isEqualTo(HexUtil.decodeHexString("820446450102002499"));
+
+        var decoded = ReferenceScriptUtil.deserializeScriptRef(encoded);
+
+        assertThat(decoded).isInstanceOf(PlutusV4Script.class);
+        assertThat(decoded.getScriptHash()).isEqualTo(script.getScriptHash());
+        assertThat(decoded.scriptRefBytes()).isEqualTo(encoded);
     }
 
     @Test
