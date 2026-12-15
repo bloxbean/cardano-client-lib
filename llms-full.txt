@@ -115,7 +115,7 @@ machinery.
 | `WatchableQuickTxBuilder` | **Does not exist.** Never shipped in any release. If your training data suggests it, that memory is wrong. | `FlowEngine` (TxFlow) |
 | `com.bloxbean.cardano.client.function.*` (`TxBuilder`, `TxOutputBuilder`, `InputBuilders`, `BalanceTxBuilders`) | The internal implementation layer beneath QuickTx. It works, but mistakes are silent and it is far more verbose. | `QuickTx` |
 | `ScriptTx`, on 0.8.0 previews | **Deprecated in the 0.8.0 previews**, where every operation is also on `Tx`. Not deprecated in stable 0.7.x, where it is the right API for scripts. | `Tx` on previews |
-| `FlowExecutor` | Compatibility API. Combines definition and execution concerns; not the canonical durable path. | `FlowEngine` |
+| `FlowExecutor` | **Removed.** No longer a public API; use `FlowEngine` (or `FlowRuntime`). | `FlowEngine` |
 | `JellyfishMerkleTree` for on-chain proofs | Not Aiken-compatible. Off-chain authenticated state only. | `MpfTrie` |
 
 ---
@@ -3644,12 +3644,34 @@ Portable TxFlow and TxPlan contracts have been promoted from `v1alpha1` to `v1`:
 - **TxPlan `tx.from_wallet` removed:** the field was never used to select a wallet. Strict and lenient TxPlan readers now reject it, and `TransactionDocument.TxContent.getFromWallet()` / `setFromWallet(String)` are removed. Use `from` for an address, or `from_ref` for a wallet registered in the `SignerRegistry`. Java code can still call `Tx.from(Wallet)`.
 - **Durable TxFlow / TxStream stores:** canonical execution fingerprints include `api_version`, so fingerprints computed under `v1alpha1` will not match `v1`. Drain and complete (or reset) pre-release durable TxFlow and TxStream stores before upgrading to stable 0.8.0.
 
+## Upgrading from 0.8.0-pre8 — TxFlow Legacy API Removals
+
+The legacy pre-release TxFlow execution facade and deprecated config forwarding classes have been removed in favor of `FlowEngine` (and managed `FlowRuntime`):
+
+| Removed legacy API | Replacement |
+|---|---|
+| `FlowExecutor.execute(...)` / `executeSync(...)` | `FlowEngine.start(FlowExecutionRequest)` / `executeSync(FlowExecutionRequest)` (or `FlowRuntime`) |
+| `FlowHandle` | `FlowExecutionHandle` |
+| `FlowExecutor.resume(...)` / `resumeSync(...)` | `FlowEngine.recover(FlowRecoveryRequest)` |
+| `txflow.exec.store.*` (`FlowStateStore`, `InMemoryFlowStateStore`, snapshots) | `txflow.store.FlowExecutionStore` (`InMemoryFlowExecutionStore`, `RdbmsFlowExecutionStore`) |
+| `txflow.exec.registry.*` (`FlowRegistry`, `InMemoryFlowRegistry`, `FlowLifecycleListener`) | Track executions by `executionId`, `FlowExecutionHandle` events, and `FlowExecutionStore` |
+| `FlowExecutor.withExecutor(...)` | `FlowEngine.Builder.executor(...)` (plus `maintenanceExecutor(...)` in durable mode) |
+| `txflow.FlowExecutionSettings` / `txflow.exec.ConfirmationConfig` | `txflow.config.FlowExecutionSettings` / `txflow.config.ConfirmationConfig` |
+
 ## Upgrading from 0.8.0-pre8 — ValidityPolicy & SecureBindingResolver
 
 Two unwired pre-release TxFlow APIs were removed before 0.8.0 stable:
 
 - **`ValidityPolicy` and `spec.execution.validity`:** `ValidityPolicy`, `FlowExecutionSettings.Builder#validityPolicy(...)`, `FlowExecutionPolicy.Builder#maxRequestedValidityWindow(...)`, `TXFLOW_POLICY_VALIDITY_PREFERENCE_CAPPED`, and the portable `spec.execution.validity` block were removed because they were never applied at runtime. Delete `spec.execution.validity` from portable definitions and use explicit slot bounds (`transaction.context.valid_from_slot` / `valid_to_slot`), `FlowExecutionPolicy` (`requireValidityInterval`, `maxValidityWindowSlots`), and `FlowRecoveryRequest#resubmitSafetyMargin(...)`.
 - **`SecureBindingResolver`:** Removed because it had no callers in the runtime (`FlowEngine` recovers attempts from persisted signed payloads via `SignedPayloadResolver`). Durable sensitive-binding redaction via `PersistedBinding#secureValueRef()` and `FlowExecutionRequest.Builder#secureBindingReference(...)` is unchanged.
+
+## Upgrading from 0.8.0-pre8 — TxStream API Cleanup
+
+- **Store SPI package:** `TxStreamStateStore`, `TxStreamStoreCodec`, `TxStreamItemRecord`, `TxStreamBinding`, `BindingOutcome`, `TxStreamPlannedRecord`, `TxStreamStoredProjection`, and `StreamOwnershipLease` moved from `com.bloxbean.cardano.client.txflow.stream` to `com.bloxbean.cardano.client.txflow.stream.store`. The test-fixture conformance kit `TxStreamStateStoreContract` moved to `com.bloxbean.cardano.client.txflow.stream.store.contract`.
+- **Record-style accessors (`getX()` → `x()`):** `TxWorkItem`, `TxStreamItemResult`, `EmitResult`, `WindowPolicy`, `TxStreamException` (`code()`), `TxStreamDuplicateItemException` (`itemId()`), and `TxFlowStream` (`itemStatus(String)`, `batchStatus(String)`, `stats()`) now use Java 17 record-style accessors consistently across the package.
+- **Factory rename:** `EmitResult.conflict(TxStreamDuplicateItemException)` is now `EmitResult.conflicted(...)`, matching `rejected(...)`.
+- **Removed deprecated alias:** `LanePolicy.byFundingAddress()` was removed; use `LanePolicy.byFundingSource()`.
+- **Encapsulated in-memory durable store:** `InMemoryDurableTxStreamStore` is now package-private; construct it via `TxStreamStateStore.inMemoryDurable()`.
 
 ## Gradle dependencies
 
@@ -9849,24 +9871,6 @@ YAML or JSON -> TxFlowCodec -> TxFlow definition
 `FlowEngine` is thread-safe after construction. Its configuration is immutable, and every
 accepted request runs on an application-owned `Executor`.
 
-## `FlowEngine` and the legacy facade
-
-The two execution APIs serve different contracts and should not be mixed in one example:
-
-| Portable runtime | Legacy facade |
-|---|---|
-| `FlowEngine` | `FlowExecutor` |
-| `FlowExecutionRequest` | A `TxFlow` passed directly to `execute` or `executeSync` |
-| `FlowExecutionHandle` | `FlowHandle` |
-| `FlowExecutionResult` and `FlowExecutionState` | `FlowResult` and `FlowStatus` |
-| Ordered `FlowEvent` values | `FlowListener` callbacks and optional `FlowRegistry` |
-| `FlowExecutionStore` for fenced durable execution | `FlowStateStore` for legacy snapshots |
-
-`FlowEngine` compiles portable transaction templates before execution. Passing an uncompiled
-portable template directly to `FlowExecutor` is rejected. Continue to use `FlowExecutor` for an
-existing Java-first or legacy integration, but use `FlowEngine` for new portable/server-side
-execution and durable recovery.
-
 ## 1. Parse a definition
 
 Use bounded server defaults when a document can come from outside the process. The parser rejects
@@ -10245,8 +10249,8 @@ definition is reusable: runtime values, execution identity, backend services, si
 durability remain application-owned.
 
 This guide uses the portable `v1` contract and `FlowEngine`. The historical
-`version: "1.0"` / `flow:` document and `FlowExecutor` APIs are compatibility surfaces, not the
-recommended starting point for new applications.
+`version: "1.0"` / `flow:` YAML format is retained only for reading legacy definitions during
+migration, not as the starting point for new applications.
 
 > **Baseline:** TxFlow is built and tested on Java 17. `FlowEngine` accepts caller-owned
 > `Executor` instances rather than creating threads. A Java 21 application can therefore supply a
@@ -10916,7 +10920,6 @@ portable YAML or JSON
 - `txflow.cardano-client.dev/v1` is the current portable document contract.
 - `TxFlowCodec`, `FlowExecutionRequest`, and `FlowEngine` are the canonical APIs for new code.
   `FlowRuntime` wraps an ordinary `FlowEngine`, with no store, policy, or catalog.
-- `FlowExecutor` and the preview `version: "1.0"` document remain compatibility APIs.
 - With `FlowEngine`, applications provide and own executors, and Java 21 applications may pass a
   virtual-thread executor without changing the API. `FlowRuntime` is the managed front door for
   scripts and small applications: it creates and shuts down its own executors.
@@ -11000,13 +11003,6 @@ streaming submission API on the same engine — start with
 [Durability & Exactly-Once](/txstream/durability/) and
 [Lanes & Throughput](/txstream/throughput/).
 
-:::note[Maintaining an older `FlowExecutor` integration?]
-`FlowExecutor` is a compatibility API. It still works, but it combines definition and execution
-concerns and is not the canonical durable-runtime path — this site documents `FlowEngine` and
-`FlowRuntime` only. For `FlowExecutor` reference material, see `txflow/README.md` in the source
-tree or the previous documentation site.
-:::
-
 ## Module documentation
 
 The source tree also contains `txflow/README.md`, the portable-contract ADR, durable-store ADR,
@@ -11021,8 +11017,7 @@ Source: https://cardano-client.dev/txflow/policies-results-observability/
 Summary: Retry, confirmation, rollback, results, cancellation, recovery, and diagnostics for FlowEngine
 
 > **Preview API:** This page describes `FlowEngine`, `FlowExecutionHandle`, and the portable
-> execution policy. The similarly named `FlowExecutor`, `FlowHandle`, and `FlowListener` APIs are
-> the legacy facade.
+> execution policy.
 
 Portable definitions may request execution behavior, but the application remains the authority.
 `FlowExecutionPolicy` evaluates those requests during compilation and either accepts them, caps a
@@ -11167,9 +11162,8 @@ ConfirmationConfig confirmation = ConfirmationConfig.builder()
 
 The production-oriented defaults are depth 10, five-second polling, a 30-minute timeout, and two
 consecutive authoritative absences before rollback. `testnet()`, `devnet()`, and `quick()` are
-convenience presets; verify them against the risk and block cadence of your deployment. On a
-Java-built `TxFlow` run through `FlowEngine`, `ConfirmationConfig.devnet()` and `quick()` are rejected
-because they carry legacy backend-wait fields. Use `preset: devnet` or `preset: quick` in the document.
+convenience presets matching YAML `preset: testnet`, `preset: devnet`, and `preset: quick`; verify
+them against the risk and block cadence of your deployment.
 
 If a portable definition has neither `confirmation` nor `rollback`, the engine uses simple on-chain
 polling with no depth tracking. If it has `rollback` but no `confirmation`, it uses
@@ -11314,17 +11308,8 @@ Important event groups include:
 - recovery: `RECOVERY_STARTED`, `RECOVERY_COMPLETED`, and `RECOVERY_REQUIRED`.
 
 Consumers should tolerate event types added in future releases. Event `details` are useful
-diagnostic attributes, but the typed event and terminal result remain the contract.
-
-### What about `FlowListener`?
-
-`FlowListener` is configured with `FlowExecutor.withListener(...)`; it is not a method on
-`FlowEngine.Builder`. `FlowEngine` internally translates execution callbacks into ordered
-`FlowEvent` values. Portable-runtime applications should consume handle or durable-store events
-instead of attempting to attach a `FlowListener` to the engine.
-
-Likewise, `FlowRegistry` tracks legacy `FlowHandle` instances. Track portable executions by their
-`executionId`, handle, event stream, and—when configured—`FlowExecutionStore`.
+diagnostic attributes, but the typed event and terminal result remain the contract. Track
+executions by their `executionId`, handle, event stream, and—when configured—`FlowExecutionStore`.
 
 ## Cooperative cancellation
 
@@ -11432,8 +11417,8 @@ See also the [known issues](/project/known-issues/#txflow-engine) in the latest 
 - Cooperative cancellation cannot reverse a submitted or confirmed transaction.
 - Indexer absence is not proof of rollback unless the backend adapter declares authoritative
   absence. Uncertainty remains `RECOVERY_REQUIRED`.
-- The in-memory execution store, in-memory idempotency claims, handle event list, and legacy
-  registry do not survive a process restart.
+- The in-memory execution store, in-memory idempotency claims, and handle event list do not survive
+  a process restart.
 - Explicit recovery reconciles a persisted attempt; it is not a general automatic continuation
   service for every remaining step after a process restart.
 - Resource catalogs contain public metadata. Signer keys, scripts, secure bindings, payload
@@ -11917,7 +11902,6 @@ The Java codec does not replace compiler preflight or QuickTx runtime validation
 | Ordering | `needs` | `depends_on` also mixed with UTxO availability |
 | Exact output use | Named `outputs` plus `flow_output` | Implicit pending-UTxO behavior |
 | Transaction | One embedded QuickTx transaction per step | TxPlan/Java factory compatibility paths |
-| Execution API | Immutable `FlowEngine` and `FlowExecutionRequest` | Mutable `FlowExecutor` facade |
 | Diagnostics | Structured parser/compiler diagnostics | Compatibility warnings and exceptions |
 
 The codec reports `TXFLOW_LEGACY_FORMAT` when it reads the old envelope. Migrate intentionally;
@@ -12914,8 +12898,9 @@ Durable mode is a *pairing*, validated at `build()`:
 - a **durable `FlowEngine` store** (`engine.capabilities().durableExecution()` — e.g.
   `RdbmsFlowExecutionStore`), plus the engine's `maintenanceExecutor`, which the engine requires
   whenever a store is configured (lease renewal must not be starved by flow work);
-- a **durable `TxStreamStateStore`** (`RdbmsTxStreamStateStore`, or
-  `TxStreamStateStore.inMemoryDurable()` for tests and same-process restarts).
+- a **durable `TxStreamStateStore`** (`com.bloxbean.cardano.client.txflow.stream.store` —
+  `RdbmsTxStreamStateStore`, or `TxStreamStateStore.inMemoryDurable()` for tests and same-process
+  restarts).
 
 The builder **rejects** a durable stream store paired with a non-durable engine. This invariant is
 load-bearing, not pedantic: restart re-attach reasons *"no stored execution means the start never
@@ -13140,15 +13125,15 @@ values.
 unconfirmed inside a flow that reached a terminal state. It may still confirm. Never treat it as
 a failure and never resubmit the payment blindly. Three escalating tools:
 
-**1. Read-through (needs an engine with a store).** `getItemStatus(itemId)` on a `RECOVERY_REQUIRED` item
+**1. Read-through (needs an engine with a store).** `itemStatus(itemId)` on a `RECOVERY_REQUIRED` item
 consults the engine snapshot and repairs the projection when the engine has an authoritative
 answer; `reconcile(itemId)` forces the same check:
 
 ```java
-Optional<TxStreamItemResult> status = stream.getItemStatus("payment-1");
+Optional<TxStreamItemResult> status = stream.itemStatus("payment-1");
 if (status.isPresent()
-        && status.get().getStatus() == TxStreamItemStatus.RECOVERY_REQUIRED) {
-    // 1. inspect status.get().getTransactionHash() and look it up on chain;
+        && status.get().status() == TxStreamItemStatus.RECOVERY_REQUIRED) {
+    // 1. inspect status.get().transactionHash() and look it up on chain;
     // 2. engine.recover(...) returns a verdict; it doesn't finish the execution;
     // 3. reconcile repairs only if the stored execution has become terminal,
     //    for example because another live owner finished it:
@@ -13365,7 +13350,7 @@ before the runtime.
 
 Every item has two identities:
 
-- **`itemId`** — the caller-visible handle for receipts, `getItemStatus(...)`, and cancellation.
+- **`itemId`** — the caller-visible handle for receipts, `itemStatus(...)`, and cancellation.
 - **`idempotencyKey`** — the business identity that defines the engine claim (defaults to the
   `itemId` when unset). Use the upstream identity you already have: an order id, a message id, an
   outbox row id.
@@ -13414,16 +13399,16 @@ a full buffer:
 
 ```java
 EmitResult result = stream.trySubmit(item);
-switch (result.getStatus()) {
+switch (result.status()) {
     case OK:
     case DUPLICATE_ATTACHED:
-        TxStreamReceipt receipt = result.getReceipt();
+        TxStreamReceipt receipt = result.receipt();
         break;
     case FULL:       // bounded buffer full — retry later
         break;
-    case CONFLICT:   // same item id, different content: result.getConflict()
+    case CONFLICT:   // same item id, different content: result.conflict()
         break;
-    case REJECTED:   // typed cause in result.getRejection()
+    case REJECTED:   // typed cause in result.rejection()
         break;
     case PAUSED:     // ownership standby — park the item and retry; not terminal
         break;
@@ -13448,7 +13433,7 @@ try {
             .awaitConfirmed(Duration.ofMinutes(5));
 } catch (TxStreamUncertainException uncertain) {
     // DO NOT RESUBMIT: the transaction may still land. Look its hash up on chain.
-    String txHash = uncertain.result().getTransactionHash(); // may be null
+    String txHash = uncertain.result().transactionHash(); // may be null
     throw uncertain;
 } catch (TxStreamTimeoutException timeout) {
     // A caller wait expired; inspect timeout.result(). Timeout is not failure.
@@ -13466,13 +13451,13 @@ try {
 
 `receipt.completion()` remains the non-cancelling asynchronous stage and `awaitSettled()` is the
 blocking API for callers that intentionally branch over every settled state. Both can expose
-`RECOVERY_REQUIRED`. `getItemStatus(itemId)` returns the live projection at any time:
+`RECOVERY_REQUIRED`. `itemStatus(itemId)` returns the live projection at any time:
 
 ```java
 // Live projection; read-through repair needs an engine with a store:
-Optional<TxStreamItemResult> current = stream.getItemStatus(receipt.itemId());
+Optional<TxStreamItemResult> current = stream.itemStatus(receipt.itemId());
 
-TxStreamStats stats = stream.getStats();
+TxStreamStats stats = stream.stats();
 long confirmed = stats.confirmedItemCount();
 int inFlight = stats.inFlightCount();
 ```
@@ -13485,7 +13470,7 @@ int inFlight = stats.inFlightCount();
 | `CONFIRMED` | The item's transaction confirmed on chain | yes |
 | `FAILED` | Conclusive failure; when a transaction was submitted first, its hash is retained | yes |
 | `CANCELLED` | Cancelled before producing a confirmed transaction | yes |
-| `RECOVERY_REQUIRED` | Disposition uncertain — typically submitted but unconfirmed inside a terminal flow. **The transaction may still confirm: reconcile, do not retry blindly.** Settles the receipt as a point-in-time answer. `getItemStatus`/`reconcile` can repair it only on an engine with a store, once the stored execution is terminal | settles the receipt |
+| `RECOVERY_REQUIRED` | Disposition uncertain — typically submitted but unconfirmed inside a terminal flow. **The transaction may still confirm: reconcile, do not retry blindly.** Settles the receipt as a point-in-time answer. `itemStatus`/`reconcile` can repair it only on an engine with a store, once the stored execution is terminal | settles the receipt |
 
 Two projection guarantees are worth internalizing: a transaction hash, once known, is never
 dropped from a later snapshot, and a submitted-but-unconfirmed transaction is never reported
@@ -13823,8 +13808,8 @@ TxStreamItemResult lock2Result = lock2.awaitConfirmed(Duration.ofMinutes(3));
 
 List<Utxo> escrows = ScriptUtxoFinders.findAllByInlineDatum(
         utxoSupplier, scriptAddress, vaultDatum);
-Utxo escrow1 = byTxHash(escrows, lock1Result.getTransactionHash());
-Utxo escrow2 = byTxHash(escrows, lock2Result.getTransactionHash());
+Utxo escrow1 = byTxHash(escrows, lock1Result.transactionHash());
+Utxo escrow2 = byTxHash(escrows, lock2Result.transactionHash());
 ```
 
 `byTxHash` is your own helper that filters by `Utxo.getTxHash()`. Confirmation can come before UTxO
@@ -14122,7 +14107,7 @@ TxFlowStream stream = TxFlowStream.builder("payouts", engine).open();
 ```
 
 The default policy is `byFundingSource()`; the builder call is only needed when making the choice
-explicit. `byFundingAddress()` remains a deprecated compatibility alias. Dispatch inherits the
+explicit. Dispatch inherits the
 engine execution executor unless overridden; give an explicit stream executor at least as many
 threads as the number of lanes you want concurrently dispatching.
 
@@ -14180,11 +14165,11 @@ The three built-in planners:
 TxStreamItemResult a = first.completion().toCompletableFuture().join();
 TxStreamItemResult b = second.completion().toCompletableFuture().join();
 // Merged members share one transaction, one execution, one step:
-boolean merged = a.getTransactionHash().equals(b.getTransactionHash())
-        && a.getExecutionId().equals(b.getExecutionId())
-        && a.getStepId().equals(b.getStepId());
+boolean merged = a.transactionHash().equals(b.transactionHash())
+        && a.executionId().equals(b.executionId())
+        && a.stepId().equals(b.stepId());
 
-Optional<TxStreamBatchResult> batch = stream.getBatchStatus("batch-1");
+Optional<TxStreamBatchResult> batch = stream.batchStatus("batch-1");
 batch.ifPresent(result -> System.out.println(result.status()
         + " executions=" + result.executionIds()));
 ```
