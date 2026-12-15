@@ -28,6 +28,48 @@ class RawBlockBodyTest {
     private static final String BODY = "a3" + "0080" + "0180" + "0200"; // {0: [], 1: [], 2: 0}
     private static final String WITNESSES = "a0";
 
+    // Accepted spend at slot 68, cardano-node 11.2.0. Transaction and header commitment from
+    // bloxbean/yano fd8b1ab1, ledger-conformance/src/test/resources/dijkstra/devnet-11.2.0/spend.cbor.
+    @Test
+    void dijkstraSpendMatchesTheHaskellBodyAndHeaderCommitment() {
+        String spend = "84a300818258205bcc3b8aeeadc34dd88de8f11af926c63f970d72da194ea9e66a5a8da43f4ab000018182"
+                + "581d70d441227553a0f1a965fee7d60a0f724b368dd1bddbc208730fccebcf1a00895440021a000f4240a10181820180f6f5";
+        RawBlockBody body = RawBlockBody.of(Era.Dijkstra, List.of(decodeHexString(spend)));
+
+        assertThat(body.size()).isEqualTo(97);
+        assertThat(encodeHexString(body.hash()))
+                .isEqualTo("59061772b892d93a6be61e085a457f678cfcf650baf232fc5301610b08943e74");
+        assertThat(encodeHexString(body.block(decodeHexString(HEADER))))
+                .isEqualTo("820882" + HEADER + "8381" + spend + "f6f6");
+    }
+
+    @Test
+    void dijkstraMovesTheFlagLastAndKeepsTheOriginalParts() {
+        String parts = "bf00800180021a00000005ff" + "bf0080ff" + "bf017f61616162ffff";
+        String submitted = "83" + parts;
+        String alonzo = tx(BODY, WITNESSES, false, "a0");
+        String invalid = "84" + BODY + WITNESSES + "a0f4";
+        RawBlockBody body = RawBlockBody.of(Era.Dijkstra, List.of(decodeHexString(submitted),
+                decodeHexString(alonzo), decodeHexString(invalid)));
+
+        assertThat(body.invalidTxIndexes()).containsExactly(1, 2);
+        byte[] block = body.block(decodeHexString(HEADER));
+        assertThat(encodeHexString(block))
+                .isEqualTo("820882" + HEADER + "8383" + "84" + parts + "f5" + invalid + invalid + "f6f6");
+        RawBlock raw = RawBlock.of(block);
+        assertThat(raw.txBytes(0)).isEqualTo(decodeHexString(submitted));
+        assertThat(raw.invalidTxIndexes()).containsExactly(1, 2);
+        assertThat(raw.bodyHash()).isEqualTo(body.hash());
+    }
+
+    @Test
+    void dijkstraPerasPayloadIsAByteString() {
+        RawBlockBody body = RawBlockBody.dijkstra(List.of(), null, decodeHexString("01020304"));
+        byte[] block = body.block(decodeHexString(HEADER));
+        assertThat(encodeHexString(block)).isEqualTo("820882" + HEADER + "8380f64401020304");
+        assertThat(body.hash()).isEqualTo(blake2bHash256(decodeHexString("8380f64401020304")));
+    }
+
     @Test
     void realBlocksRebuiltFromTheirTransactionsAreTheOriginalBlocks() {
         int blocks = 0;

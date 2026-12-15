@@ -18,9 +18,11 @@ import java.util.Objects;
  * metadata string (each chunk at most 64 bytes, the whole longer), an integer not in its shortest form or an
  * indefinite-length array, and the block then fails to decode or validate.
  * <p>
- * The body is {@code [transaction_bodies, transaction_witness_sets, auxiliary_data_set (, invalid_transactions)]}: aux
- * data keyed by transaction index in ascending order and, from Alonzo, the indexes of the transactions whose
- * {@code isValid} flag is false. Each array and the map is encoded as the ledger encodes a block body, definite-length
+ * Through Conway the body is {@code [transaction_bodies, transaction_witness_sets, auxiliary_data_set
+ * (, invalid_transactions)]} with aux data keyed by transaction index in ascending order and, from Alonzo, the
+ * indexes of the transactions whose {@code isValid} flag is false. Dijkstra has one body,
+ * {@code [transactions, leios / null, peras / null]}, with
+ * each validity flag last in its transaction. Variable-length collections are encoded as in the ledger, definite-length
  * up to 23 entries and indefinite-length above ({@code variableListLenEncoding}, {@code variableMapLenEncoding},
  * cardano-ledger-binary {@code Encoder.hs}), so the body is the one cardano-node builds from the same transactions.
  */
@@ -36,9 +38,12 @@ public final class RawBlockBody {
     }
 
     /**
+     * Builds a body without certificates. For a Dijkstra body with certificates use
+     * {@link #dijkstra(List, RawLeiosCertificate, byte[])}.
+     *
      * @param era          the block's era
-     * @param transactions each {@code [body, witnesses, isValid, aux / null]}, or {@code [body, witnesses, aux / null]},
-     *                     in block order
+     * @param transactions in block order, in any form accepted by {@link RawTx#of(byte[])}. A transaction without
+     *                     a validity flag is taken as valid.
      * @return the block body
      * @throws CborRuntimeException     if a transaction is not well-formed or not a Shelley-family transaction
      * @throws IllegalArgumentException if the era has no raw view rules, or a transaction is invalid ({@code isValid}
@@ -47,6 +52,8 @@ public final class RawBlockBody {
      */
     public static RawBlockBody of(Era era, List<byte[]> transactions) {
         EraSpec rules = EraSpec.of(Objects.requireNonNull(era, "era is null"));
+        if (rules.blockLayout == BlockLayout.UNIFIED)
+            return dijkstra(transactions, null, null);
         Objects.requireNonNull(transactions, "transactions is null");
         int count = transactions.size();
         List<RawTx> txs = new ArrayList<>(count);
@@ -86,6 +93,55 @@ public final class RawBlockBody {
                     + " block has no invalid_transactions");
         }
         return new RawBlockBody(era, List.copyOf(parts), invalid.stream().mapToInt(Integer::intValue).toArray());
+    }
+
+    /**
+     * Builds a unified Dijkstra body. The caller supplies the validity decisions and certificates. As with
+     * {@link RawBlock}, this does not check ledger rules or verify signatures.
+     * <p>
+     * Experimental: Dijkstra is not final; this may change in any release.
+     *
+     * @param transactions as for {@link #of(Era, List)}. To keep the flags of an existing Dijkstra block, use
+     *                     {@link RawBlock#transaction(int)} bytes. {@link RawBlock#txBytes(int)} omits the flag.
+     * @param leios        the Leios certificate, or null
+     * @param peras        the Peras certificate payload (without its CBOR byte string header), or null
+     * @return the block body
+     * @throws CborRuntimeException if a transaction is malformed
+     */
+    public static RawBlockBody dijkstra(List<byte[]> transactions, RawLeiosCertificate leios, byte[] peras) {
+        Objects.requireNonNull(transactions, "transactions is null");
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(0x83);
+        boolean indefinite = startContainer(body, 4, transactions.size());
+        List<Integer> invalid = new ArrayList<>();
+        int index = 0;
+        for (byte[] transaction : transactions) {
+            RawTx tx = RawTx.of(transaction);
+            tx.writeForBlock(body);
+            if (!tx.isValid())
+                invalid.add(index);
+            index++;
+        }
+        if (indefinite)
+            body.write(0xff);
+        if (leios == null) {
+            body.write(0xf6);
+        } else {
+            body.write(0x82);
+            writeBytes(body, leios.signers());
+            writeBytes(body, leios.signature());
+        }
+        if (peras == null)
+            body.write(0xf6);
+        else
+            writeBytes(body, peras);
+        return new RawBlockBody(Era.Dijkstra, List.of(body.toByteArray()),
+                invalid.stream().mapToInt(Integer::intValue).toArray());
+    }
+
+    private static void writeBytes(ByteArrayOutputStream out, byte[] bytes) {
+        CborHead.write(out, 2, bytes.length);
+        out.writeBytes(bytes);
     }
 
     public Era era() {
@@ -141,15 +197,21 @@ public final class RawBlockBody {
     // above, as the ledger's variable length encoding
     private static byte[] container(int major, int entries, ByteArrayOutputStream contents) {
         ByteArrayOutputStream out = new ByteArrayOutputStream(contents.size() + 9);
-        boolean definite = entries <= 23;
-        if (definite)
-            CborHead.write(out, major, entries);
-        else
-            out.write(major << 5 | 31);
+        boolean indefinite = startContainer(out, major, entries);
         out.writeBytes(contents.toByteArray());
-        if (!definite)
+        if (indefinite)
             out.write(0xff);
         return out.toByteArray();
+    }
+
+    // Returns whether the caller must close the container with a break.
+    private static boolean startContainer(ByteArrayOutputStream out, int major, int entries) {
+        if (entries <= 23) {
+            CborHead.write(out, major, entries);
+            return false;
+        }
+        out.write(major << 5 | 31);
+        return true;
     }
 
 }

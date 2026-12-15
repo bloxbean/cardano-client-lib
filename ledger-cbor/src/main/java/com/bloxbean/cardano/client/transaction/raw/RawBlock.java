@@ -365,7 +365,7 @@ public final class RawBlock {
      */
     public byte[] bodyHash() {
         if (blockBody != null)
-            return Blake2bUtil.blake2bHash256(blockBody.bytes());
+            return bodyHash(List.of(blockBody.bytes()));
         List<byte[]> parts = new ArrayList<>(List.of(transactionBodies.bytes(), transactionWitnessSets.bytes(),
                 auxiliaryDataSet.bytes()));
         if (invalidTransactions != null)
@@ -375,6 +375,9 @@ public final class RawBlock {
 
     // The block body hash of the encoded body parts, in block order (shared with RawBlockBody).
     static byte[] bodyHash(List<byte[]> parts) {
+        // Dijkstra has a single encoded body. Only the parallel layouts hash the hashes of their parts.
+        if (parts.size() == 1)
+            return Blake2bUtil.blake2bHash256(parts.get(0));
         ByteArrayOutputStream hashes = new ByteArrayOutputStream(32 * parts.size());
         for (byte[] part : parts)
             hashes.writeBytes(Blake2bUtil.blake2bHash256(part));
