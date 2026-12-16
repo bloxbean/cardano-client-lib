@@ -1,6 +1,6 @@
 # Cardano Client Lib — complete documentation
 
-Latest preview 0.8.0-pre7 (Java 17+) · Latest stable 0.7.3 (Java 11+) · Conway era · generated 2026-12-15
+Latest preview 0.8.0-pre7 (Java 17+) · Latest stable 0.7.3 (Java 11+) · Conway era · generated 2026-12-16
 Source: https://cardano-client.dev
 
 ---
@@ -3444,10 +3444,7 @@ These gaps are in the [latest preview](/start-here/installation/#versions), and 
 
 | Issue | What happens | What to do |
 |---|---|---|
-| Partitioned `bootstrap(true)` | `start()` fails with `TXSTREAM_BOOTSTRAP_FAILED`, because the bootstrap transaction has no signer | [Fund the lanes yourself](/txstream/throughput/) and use `bootstrap(false)` |
-| `batching(...)` on an address lane | The batch fails with `No signers found`, and no funds move | Use a funding-ref lane (`ofFundingRef` or `from_ref`) |
 | Secure references | Nothing resolves `withSecureBindingReference` values, so a durable stream can't deliver a secret to a template | Keep secrets in signer and resource registries |
-| `awaitResolution` on `FlowRuntime` | It can't change a `RECOVERY_REQUIRED` answer, and ends in `TxStreamTimeoutException` | Look the transaction hash up on chain, or use an engine with a store |
 
 ## TxFlow engine
 
@@ -13123,7 +13120,9 @@ values.
 
 `RECOVERY_REQUIRED` means the transaction's disposition is uncertain — typically submitted but
 unconfirmed inside a flow that reached a terminal state. It may still confirm. Never treat it as
-a failure and never resubmit the payment blindly. Three escalating tools:
+a failure and never resubmit the payment blindly. For in-memory payments opened through
+`FlowRuntime.open`, see [checking the original transaction on the backend](/txstream/getting-started/#reading-results).
+Durable streams use the following tools.
 
 **1. Read-through (needs an engine with a store).** `itemStatus(itemId)` on a `RECOVERY_REQUIRED` item
 consults the engine snapshot and repairs the projection when the engine has an authoritative
@@ -13432,9 +13431,9 @@ try {
     return stream.submit("order-0042", plan)
             .awaitConfirmed(Duration.ofMinutes(5));
 } catch (TxStreamUncertainException uncertain) {
-    // DO NOT RESUBMIT: the transaction may still land. Look its hash up on chain.
-    String txHash = uncertain.result().transactionHash(); // may be null
-    throw uncertain;
+    // The original transaction may still land. Never resubmit here.
+    return stream.awaitResolution(uncertain.itemId(),
+            Duration.ofMinutes(2), Duration.ofSeconds(1));
 } catch (TxStreamTimeoutException timeout) {
     // A caller wait expired; inspect timeout.result(). Timeout is not failure.
     throw timeout;
@@ -13445,9 +13444,16 @@ try {
 }
 ```
 
-`stream.awaitResolution(itemId, timeout, interval)` can change that answer only on an engine with a
-`FlowExecutionStore`, once the stored execution is terminal. Otherwise it ends with
-`TxStreamTimeoutException`, so don't rely on it with plain `FlowRuntime`.
+On a stream opened with `FlowRuntime.open`, `reconcile(itemId)` checks the original transaction
+hash against the backend when a payment is uncertain. `awaitResolution` repeats that check on
+the caller thread. Neither call resubmits the payment. Confirmation requires the same hash,
+a block hash and height, and a positive validity flag. Missing details, a missing hash, or a
+provider error leave the outcome uncertain. If the wait expires, `awaitResolution` throws
+`TxStreamTimeoutException`. Keep the item ID and transaction hash for later reconciliation.
+
+This check applies to the built-in `perItem()` planner on an in-memory engine. Durable streams,
+template flows and shared executions rely on the engine snapshot. Configure the backend's
+request timeout separately, since an in-flight lookup can outlast the polling budget.
 
 `receipt.completion()` remains the non-cancelling asynchronous stage and `awaitSettled()` is the
 blocking API for callers that intentionally branch over every settled state. Both can expose
@@ -14174,18 +14180,16 @@ batch.ifPresent(result -> System.out.println(result.status()
         + " executions=" + result.executionIds()));
 ```
 
-> **What is NOT batchable, and what merging drops.** Only pure payments merge: an item carrying a
-> script, mint, staking, governance, metadata, `collectFrom`, reference inputs, or a
-> contract/datum-bearing output is not payment-shaped and runs unmerged as its own single-item
-> flow (or fails the window typed, with `allowNonPaymentSingletons(false)`). The merged
-> transaction is a minimal reconstruction from the members' payment outputs plus the lane's
-> funding source — **per-member transaction context is not carried**: extra signers, custom fee
-> payer, change address, and validity windows are dropped. Items needing any of that belong
-> under `perItem()` or `perWindow()`.
+> **Only pure payments merge.** An item carrying a script, mint, staking, governance, metadata,
+> `collectFrom`, reference inputs, or a contract/datum-bearing output runs as its own flow.
+> With `allowNonPaymentSingletons(false)`, such an item fails the window. Use `perItem()` or
+> `perWindow()` to preserve custom fee payers, change addresses and validity windows.
 >
-> **Batching needs a funding-ref lane.** A merged plan gets a signer only on a funding-ref lane
-> (`ofFundingRef` or `from_ref`). On an address lane the merged transaction has no signer, so the
-> batch fails with `No signers found` and no funds move.
+> **Signing a batch.** A funding-ref lane uses the funding reference as its payment signer.
+> On an address lane, add the payment signer to every member plan, for example
+> `.from(senderAddress)` on the transaction and `.withSigner("account://sender")` on the plan.
+> The merged plan carries each signer once. Different signer references or scopes within
+> one batch cause planning to fail before submission.
 
 > **Dedup warning:** `perWindow()` and `batching(...)` provide flow-level dedup only, and under
 > batching a re-batched payment is a **real second on-chain payment**. Read
@@ -14211,10 +14215,10 @@ funding source is split across N lane addresses, items are assigned by `hash(ide
 (stable across restarts), and the N lanes run concurrently — throughput scales with N, not block
 time.
 
-:::caution[Pre-fund your lanes in this preview]
-The built-in bootstrap transaction carries no signer, so `bootstrap(true)` fails `start()` with
-`TXSTREAM_BOOTSTRAP_FAILED`. Fund the lane addresses yourself and use `bootstrap(false)`.
-:::
+Register the funding account under the reference passed to `fromRef`. The bootstrap transaction
+uses that reference to resolve the funding address and sign the split. For an explicit funding
+address, use `PartitionedLanes.fromAddress(address).bootstrapSigner("account://treasury")`.
+The bootstrap signer applies only to the split.
 
 Items must leave `from` and `from_ref` unset, or name exactly their assigned lane address; otherwise
 they fail `TXSTREAM_LANE_SCOPE_VIOLATION`. A plan's signers must be able to sign for whichever lane
@@ -14224,7 +14228,7 @@ the hash assigns:
 PartitionedLanes partitioning = PartitionedLanes.fromRef("account://treasury")
         .laneAddresses(laneAddresses)       // order is stability-critical
         .seedPerLane(Amount.ada(200))
-        .bootstrap(false)                   // lanes are already funded
+        .bootstrap(true)                    // split funds from the treasury
         .build();
 
 TxFlowStream stream = TxFlowStream.builder("payouts-partitioned", durableEngine)
