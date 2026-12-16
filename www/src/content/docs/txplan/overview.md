@@ -141,6 +141,17 @@ Intent types:
 
 Unknown keys under the document root, `tx`, `context`, and core intents fail (see [Strict Reading](#strict-reading)).
 
+### Plutus V4 minting policies (experimental)
+
+On the development branch, a `minting` intent with `script_type: 4` reads the policy body from
+`script_hex`. Use the hex returned by `MintingIntent.getScriptHex()`. Adding another CBOR byte
+string wrapper changes the policy ID. QuickTx places the policy in the V4 witness set, which
+requires `withSerializationEra(Era.Dijkstra)`.
+
+This covers policy decoding and witness attachment. The separate `script_minting` intent handles
+redeemers. See [#769](https://github.com/bloxbean/cardano-client-lib/issues/769) for the remaining
+work on V4 evaluation and script data hashes.
+
 ### Plans with extensions
 
 `TxPlan.from` and `toYaml` handle core intents only. For extension intents, such as [programmable tokens](/learn/cip113-programmable-tokens/),
