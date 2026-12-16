@@ -2,6 +2,7 @@ package com.bloxbean.cardano.client.txflow;
 
 import com.bloxbean.cardano.client.account.Account;
 import com.bloxbean.cardano.client.backend.api.BackendService;
+import com.bloxbean.cardano.client.backend.api.TransactionService;
 import com.bloxbean.cardano.client.quicktx.extension.QuickTxExtension;
 import com.bloxbean.cardano.client.txflow.exec.FlowEngine;
 import com.bloxbean.cardano.client.txflow.stream.TxFlowStream;
@@ -200,6 +201,7 @@ public final class FlowRuntime implements AutoCloseable {
     /** Narrow builder for runtime-owned resources and signer registrations. */
     public static final class Builder {
         private static final int DEFAULT_MAINTENANCE_THREADS = 2;
+        private final TransactionService confirmationService;
         private final FlowEngine.Builder engineBuilder;
         private String name = "default";
         private int taskParallelism = defaultTaskParallelism();
@@ -207,6 +209,7 @@ public final class FlowRuntime implements AutoCloseable {
 
         private Builder(BackendService backend) {
             this.engineBuilder = FlowEngine.builder(backend);
+            this.confirmationService = backend.getTransactionService();
         }
 
         /**
@@ -340,6 +343,7 @@ public final class FlowRuntime implements AutoCloseable {
                 return new FlowRuntime(engine, taskExecutor, maintenanceExecutor,
                         (streamId, flowEngine, scheduler) ->
                                 TxFlowStream.builder(streamId, flowEngine)
+                                        .confirmationService(confirmationService)
                                         .maintenanceExecutor(scheduler)
                                         .open());
             } catch (RuntimeException | Error failure) {

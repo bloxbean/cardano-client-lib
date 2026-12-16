@@ -278,7 +278,9 @@ values.
 
 `RECOVERY_REQUIRED` means the transaction's disposition is uncertain — typically submitted but
 unconfirmed inside a flow that reached a terminal state. It may still confirm. Never treat it as
-a failure and never resubmit the payment blindly. Three escalating tools:
+a failure and never resubmit the payment blindly. For in-memory payments opened through
+`FlowRuntime.open`, see [checking the original transaction on the backend](/txstream/getting-started/#reading-results).
+Durable streams use the following tools.
 
 **1. Read-through (needs an engine with a store).** `itemStatus(itemId)` on a `RECOVERY_REQUIRED` item
 consults the engine snapshot and repairs the projection when the engine has an authoritative

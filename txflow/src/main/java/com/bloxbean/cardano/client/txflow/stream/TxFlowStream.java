@@ -1,5 +1,6 @@
 package com.bloxbean.cardano.client.txflow.stream;
 
+import com.bloxbean.cardano.client.backend.api.TransactionService;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlan;
 import com.bloxbean.cardano.client.txflow.TxFlow;
 import com.bloxbean.cardano.client.txflow.exec.FlowEngine;
@@ -380,6 +381,9 @@ public interface TxFlowStream extends AutoCloseable {
 
     /**
      * Consults engine truth for an item, typically after explicit engine recovery.
+     * On a managed stream, an uncertain single transaction can also advance to
+     * confirmed when its original hash has a valid inclusion on the backend.
+     * Missing or inconclusive evidence leaves the item unresolved.
      * The foreign-observation and recovery-repair rules of itemStatus apply.
      * An explicitly attached foreign receipt is refreshed locally from the
      * owner's durable projection or engine truth without writing over its owner.
@@ -393,9 +397,10 @@ public interface TxFlowStream extends AutoCloseable {
      * Reconciles a known recovery-required item immediately and then at the
      * requested interval on the caller thread until its outcome is conclusive
      * or the total wait budget expires. The method performs explicit
-     * engine/store I/O through {@link #reconcile(String)}; it never submits,
-     * rebuilds, or replaces a transaction and creates no timer or background
-     * task.
+     * engine, store or backend I/O through {@link #reconcile(String)}.
+     * The polling budget does not interrupt an ongoing lookup. Configure I/O
+     * timeouts on the backend separately. This method never submits, rebuilds,
+     * or replaces a transaction and creates no timer or background task.
      * <p>
      * This helper is intended for an item that was observed as
      * {@link TxStreamItemStatus#RECOVERY_REQUIRED}, or whose projection has
@@ -593,6 +598,7 @@ public interface TxFlowStream extends AutoCloseable {
         final EngineGateway gateway;
         LanePolicy lanePolicy = LanePolicy.byFundingSource();
         LaneIdentityResolver laneResolver;
+        TransactionService confirmationService;
         TxWorkSource source = TxWorkSource.inMemory();
         TxStreamStateStore stateStore = TxStreamStateStore.inMemory();
         TxStreamEventListener eventListener = TxStreamEventListener.NOOP;
@@ -621,6 +627,20 @@ public interface TxFlowStream extends AutoCloseable {
                     StreamIdentities.namespace(this.streamId), "stream idempotency namespace",
                     FlowStoreTextPolicy.MAX_NAMESPACE_BYTES);
             this.gateway = Objects.requireNonNull(gateway, "gateway");
+        }
+
+        /**
+         * Enables read-only confirmation of uncertain per-item submissions on
+         * an in-memory engine. Use the same backend and network as the engine.
+         * FlowRuntime supplies this service automatically. Durable execution,
+         * templates and custom planners continue to rely on engine snapshots.
+         *
+         * @param service transaction lookup service with caller-configured I/O timeouts
+         * @return this builder
+         */
+        public Builder confirmationService(TransactionService service) {
+            this.confirmationService = Objects.requireNonNull(service, "confirmationService");
+            return this;
         }
 
         /**

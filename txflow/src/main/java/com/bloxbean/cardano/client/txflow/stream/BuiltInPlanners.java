@@ -4,6 +4,7 @@ import com.bloxbean.cardano.client.quicktx.Tx;
 import com.bloxbean.cardano.client.quicktx.extension.ExtensionMetadata;
 import com.bloxbean.cardano.client.quicktx.intent.PaymentIntent;
 import com.bloxbean.cardano.client.quicktx.intent.TxIntent;
+import com.bloxbean.cardano.client.quicktx.serialization.TransactionDocument.SignerRef;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlan;
 import com.bloxbean.cardano.client.txflow.ChainingMode;
 import com.bloxbean.cardano.client.txflow.FlowStep;
@@ -372,6 +373,18 @@ final class BuiltInPlanners {
         if (scope.kind() == LaneFundingScope.Kind.ADDRESS) {
             merged.from(scope.source());
             mergedPlan = TxPlan.from(merged);
+            // Never let one member authorize another member's payment. A common
+            // signer set can be copied once, in the first claim's stable order.
+            Set<SignerRef> signers = addressSigners(context, chunk.get(0).getValue());
+            for (int i = 1; i < chunk.size(); i++) {
+                if (!signers.equals(addressSigners(context, chunk.get(i).getValue()))) {
+                    throw new TxStreamException(TxStreamCodes.BATCH_INELIGIBLE_ITEM,
+                            "An address batch requires identical signer references and scopes");
+                }
+            }
+            for (SignerRef signer : signers) {
+                mergedPlan.withSigner(signer.getRef(), signer.getScope());
+            }
         } else {
             merged.fromRef(scope.source());
             // A funding-ref lane resolves its sender AND its payment signer from
@@ -392,6 +405,11 @@ final class BuiltInPlanners {
             mappings.add(new TxStreamPlannedItem(member.getValue().itemId(), mergedStepId));
         }
         return new PlannedExecution(flow, lane.laneName(), flowClaimKey, mappings);
+    }
+
+    private static Set<SignerRef> addressSigners(TxStreamPlanningContext context, TxWorkItem item) {
+        TxPlan plan = context.seed(item.itemId()).enforcedStep.getTxPlan();
+        return new LinkedHashSet<>(plan.getSignerRefs());
     }
 
     /** The single {@link Tx} of a plan, or {@code null} when it is not exactly one Tx. */

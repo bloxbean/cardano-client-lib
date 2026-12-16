@@ -119,6 +119,41 @@ class TxFlowStreamPartitionedTest {
     }
 
     @Test
+    void addressBootstrapUsesOnlyTheExplicitSigner() {
+        String ref = "account://treasury";
+        assertThrows(IllegalArgumentException.class, () -> PartitionedLanes.fromAddress(FUNDING).bootstrapSigner(" "));
+        assertThrows(IllegalStateException.class, () -> PartitionedLanes.fromRef(ref).bootstrapSigner("other"));
+        StubEngineGateway gateway = new StubEngineGateway();
+        gateway.immediateResult = bootstrapOnly(gateway);
+        PartitionedLanes lanes = PartitionedLanes.fromAddress(FUNDING).bootstrapSigner(ref)
+                .lane(LANE_0).seedPerLane(Amount.ada(10)).build();
+        try (TxFlowStream stream = partitioned(gateway, lanes).open()) {
+            assertEquals(BootstrapReport.Outcome.RAN, stream.bootstrap().outcome());
+            TxPlan plan = bootstrapRequest(gateway).getDefinition().getStep(STEP_ID).orElseThrow().getTxPlan();
+            assertEquals(FUNDING, ((Tx) plan.getTxs().get(0)).getSender());
+            assertEquals(1, plan.getSignerRefs().size());
+            assertEquals(ref, plan.getSignerRefs().get(0).getRef());
+        }
+    }
+
+    @Test
+    void bootstrapUsesFundingReferenceAsPaymentSigner() {
+        String ref = "account://treasury";
+        StubEngineGateway gateway = new StubEngineGateway();
+        gateway.immediateResult = bootstrapOnly(gateway);
+        PartitionedLanes lanes = PartitionedLanes.fromRef(ref)
+                .lane(LANE_0).lane(LANE_1).seedPerLane(Amount.ada(10)).build();
+        try (TxFlowStream stream = partitioned(gateway, lanes).open()) {
+            assertEquals(BootstrapReport.Outcome.RAN, stream.bootstrap().outcome());
+            TxPlan plan = bootstrapRequest(gateway).getDefinition().getStep(STEP_ID).orElseThrow().getTxPlan();
+            assertEquals(ref, ((Tx) plan.getTxs().get(0)).getFromRef());
+            assertEquals(1, plan.getSignerRefs().size());
+            assertEquals(ref, plan.getSignerRefs().get(0).getRef());
+            assertEquals("payment", plan.getSignerRefs().get(0).getScope());
+        }
+    }
+
+    @Test
     void bootstrapMatchesOnASecondInstanceAndNeverReSplits() {
         StubEngineGateway shared = new StubEngineGateway();
         shared.idempotentMatch = true;

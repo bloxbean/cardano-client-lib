@@ -7,14 +7,19 @@ import com.bloxbean.cardano.client.backend.blockfrost.service.BFBackendService;
 import com.bloxbean.cardano.client.common.model.Networks;
 import com.bloxbean.cardano.client.quicktx.Tx;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlan;
+import com.bloxbean.cardano.client.txflow.stream.BootstrapReport;
+import com.bloxbean.cardano.client.txflow.stream.LanePolicy;
+import com.bloxbean.cardano.client.txflow.stream.PartitionedLanes;
 import com.bloxbean.cardano.client.txflow.stream.TxFlowStream;
 import com.bloxbean.cardano.client.txflow.stream.TxStreamCancelledException;
 import com.bloxbean.cardano.client.txflow.stream.TxStreamException;
 import com.bloxbean.cardano.client.txflow.stream.TxStreamFailedException;
 import com.bloxbean.cardano.client.txflow.stream.TxStreamItemResult;
 import com.bloxbean.cardano.client.txflow.stream.TxStreamItemStatus;
+import com.bloxbean.cardano.client.txflow.stream.TxStreamPlanner;
 import com.bloxbean.cardano.client.txflow.stream.TxStreamReceipt;
 import com.bloxbean.cardano.client.txflow.stream.TxStreamUncertainException;
+import com.bloxbean.cardano.client.txflow.stream.WindowPolicy;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -107,6 +112,36 @@ class TxStreamGettingStartedIntegrationTest {
                     stream, "getting-started-corrected-order", paymentPlan());
             assertEquals(TxStreamItemStatus.CONFIRMED, corrected.status());
         }
+    }
+
+    @Test
+    void partitionedBootstrapSignsAndFundsTheLane() {
+        PartitionedLanes lanes = PartitionedLanes.fromRef(SENDER_REF)
+                .lane(receiver.baseAddress()).seedPerLane(Amount.ada(3)).build();
+        try (FlowRuntime runtime = FlowRuntime.builder(backend).account(SENDER_REF, sender).build();
+             TxFlowStream stream = TxFlowStream.builder("getting-started-bootstrap", runtime.engine())
+                     .lanes(LanePolicy.partitioned(lanes)).open()) {
+            assertEquals(BootstrapReport.Outcome.RAN, stream.bootstrap().outcome());
+        }
+    }
+
+    @Test
+    void addressPaymentsConfirmInOneSignedBatch() {
+        try (FlowRuntime runtime = FlowRuntime.builder(backend).account(SENDER_REF, sender).build();
+             TxFlowStream stream = TxFlowStream.builder("getting-started-address-batch", runtime.engine())
+                     .planner(TxStreamPlanner.batching()).window(WindowPolicy.count(2)).open()) {
+            TxStreamReceipt first = stream.submit("payment-1", addressPayment());
+            TxStreamReceipt second = stream.submit("payment-2", addressPayment());
+            String hash = first.awaitConfirmed(RECEIPT_TIMEOUT).transactionHash();
+            assertNotNull(hash);
+            assertEquals(hash, second.awaitConfirmed(RECEIPT_TIMEOUT).transactionHash());
+        }
+    }
+
+    private static TxPlan addressPayment() {
+        return TxPlan.from(new Tx().payToAddress(receiver.baseAddress(), Amount.ada(2))
+                        .from(sender.baseAddress()))
+                .withSigner(SENDER_REF);
     }
 
     private static TxPlan paymentPlan() {

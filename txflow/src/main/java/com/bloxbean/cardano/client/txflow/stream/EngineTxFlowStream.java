@@ -1,6 +1,8 @@
 package com.bloxbean.cardano.client.txflow.stream;
 
+import com.bloxbean.cardano.client.api.exception.ApiException;
 import com.bloxbean.cardano.client.api.model.Amount;
+import com.bloxbean.cardano.client.backend.api.TransactionService;
 import com.bloxbean.cardano.client.quicktx.Tx;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlan;
 import com.bloxbean.cardano.client.txflow.FlowStep;
@@ -102,6 +104,7 @@ final class EngineTxFlowStream implements TxFlowStream {
 
     private final String streamId;
     private final String namespace;
+    private final TransactionService confirmationService;
     private final EngineGateway gateway;
     private final LanePolicy.Mode laneMode;             // which lane-assignment mode
     private final ResolvedLane staticLane;              // null unless LanePolicy.single(...)
@@ -291,6 +294,7 @@ final class EngineTxFlowStream implements TxFlowStream {
                 builder.backendVisibilityPollInterval, "backendVisibilityPollInterval");
         this.streamId = builder.streamId;
         this.namespace = StreamIdentities.namespace(builder.streamId);
+        this.confirmationService = builder.confirmationService;
         this.gateway = builder.gateway;
         this.extensions = FlowExtensions.of(gateway.extensions());
         this.codec = TxFlowCodec.of(extensions);
@@ -1022,8 +1026,12 @@ final class EngineTxFlowStream implements TxFlowStream {
         } else {
             tx.fromRef(funding.source());
         }
+        TxPlan plan = TxPlan.from(tx);
+        if (partitioning.bootstrapSigner() != null) {
+            plan.withSigner(partitioning.bootstrapSigner());
+        }
         FlowStep step = FlowStep.builder(StreamIdentities.GENERATED_STEP_ID)
-                .withTxPlan(TxPlan.from(tx)).build();
+                .withTxPlan(plan).build();
         return TxFlow.builder(StreamIdentities.flowId(namespace, claimKey))
                 .addStep(step).build();
     }
@@ -4703,7 +4711,34 @@ final class EngineTxFlowStream implements TxFlowStream {
             return reconcileStored(itemId);
         }
         projectLiveSubmitted(state);
-        return Optional.of(reconcileFromSnapshot(state));
+        TxStreamItemResult current = reconcileFromSnapshot(state);
+        // Only the built-in per-item flow has a single transaction and no
+        // additional confirmation-depth policy. A single hash cannot settle a
+        // template or replace a durable engine's authoritative snapshot.
+        if (confirmationService != null && planner == BuiltInPlanners.PER_ITEM
+                && !state.wholeFlow && !state.sharedExecution && !gateway.durableExecution()
+                && current.status() == TxStreamItemStatus.RECOVERY_REQUIRED
+                && current.transactionHash() != null && !current.transactionHash().isBlank()
+                && hasValidInclusion(current.transactionHash())) {
+            project(state, TxStreamItemStatus.CONFIRMED, builder -> builder.error(null), true);
+        }
+        return Optional.of(state.projection.current());
+    }
+
+    private boolean hasValidInclusion(String hash) {
+        try {
+            var result = confirmationService.getTransaction(hash);
+            if (result == null || !result.isSuccessful() || result.getValue() == null) {
+                return false;
+            }
+            var tx = result.getValue();
+            return hash.equals(tx.getHash()) && tx.getBlockHeight() != null && tx.getBlockHeight() >= 0
+                    && tx.getBlock() != null && !tx.getBlock().isBlank()
+                    && Boolean.TRUE.equals(tx.getValidContract());
+        } catch (ApiException | RuntimeException unavailable) {
+            log.debug("TxFlowStream[{}] could not verify inclusion of {}", streamId, hash, unavailable);
+            return false;
+        }
     }
 
     private Optional<TxStreamItemResult> reconcileStored(String itemId) {

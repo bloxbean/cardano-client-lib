@@ -9,10 +9,7 @@ These gaps are in the [latest preview](/start-here/installation/#versions), and 
 
 | Issue | What happens | What to do |
 |---|---|---|
-| Partitioned `bootstrap(true)` | `start()` fails with `TXSTREAM_BOOTSTRAP_FAILED`, because the bootstrap transaction has no signer | [Fund the lanes yourself](/txstream/throughput/) and use `bootstrap(false)` |
-| `batching(...)` on an address lane | The batch fails with `No signers found`, and no funds move | Use a funding-ref lane (`ofFundingRef` or `from_ref`) |
 | Secure references | Nothing resolves `withSecureBindingReference` values, so a durable stream can't deliver a secret to a template | Keep secrets in signer and resource registries |
-| `awaitResolution` on `FlowRuntime` | It can't change a `RECOVERY_REQUIRED` answer, and ends in `TxStreamTimeoutException` | Look the transaction hash up on chain, or use an engine with a store |
 
 ## TxFlow engine
 
