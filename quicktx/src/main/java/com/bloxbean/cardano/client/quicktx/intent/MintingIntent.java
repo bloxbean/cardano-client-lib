@@ -10,6 +10,7 @@ import com.bloxbean.cardano.client.function.helper.OutputBuilders;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV1Script;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV2Script;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV4Script;
 import com.bloxbean.cardano.client.quicktx.IntentContext;
 import com.bloxbean.cardano.client.quicktx.serialization.VariableResolver;
 import com.bloxbean.cardano.client.spec.Script;
@@ -85,7 +86,7 @@ public class MintingIntent implements TxIntent {
 
     /**
      * Script type for proper deserialization.
-     * 0 = NativeScript, 1 = PlutusV1Script, 2 = PlutusV2Script, 3 = PlutusV3Script
+     * 0 = NativeScript, 1 = PlutusV1Script, 2 = PlutusV2Script, 3 = PlutusV3Script, 4 = PlutusV4Script
      */
     @JsonProperty("script_type")
     private Integer scriptType;
@@ -396,6 +397,9 @@ public class MintingIntent implements TxIntent {
             case 3: // PlutusV3Script
                 var byteString3 = CborItems.decode(scriptBytes, ByteString.class, "script_hex");
                 return PlutusV3Script.deserialize(byteString3);
+            case 4:
+                // getScriptHex() emits the script body without its outer CBOR byte-string header.
+                return PlutusV4Script.deserialize(new ByteString(scriptBytes));
             default:
                 throw new TxBuildException("Invalid script type for minting: " + type);
         }
