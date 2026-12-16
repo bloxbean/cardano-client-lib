@@ -71,6 +71,21 @@ class RawBlockBodyTest {
     }
 
     @Test
+    void rebuildingDijkstraBlockPreservesPerasPayloadAndInvalidFlag() {
+        byte[] encoded = decodeHexString("820882" + HEADER + "838184" + BODY + WITNESSES + "f6f4f64401020304");
+        RawBlock block = RawBlock.of(encoded);
+        List<byte[]> transactions = new ArrayList<>();
+        for (int i = 0; i < block.txCount(); i++)
+            transactions.add(block.transaction(i).bytes());
+        RawBlockBody body = RawBlockBody.dijkstra(transactions, block.leiosCertificate().orElse(null),
+                block.perasCertificate().map(RawItems::bytes).orElse(null));
+
+        assertThat(body.invalidTxIndexes()).containsExactly(0);
+        assertThat(body.block(block.header().bytes())).isEqualTo(encoded);
+        assertThat(body.hash()).isEqualTo(block.bodyHash());
+    }
+
+    @Test
     void realBlocksRebuiltFromTheirTransactionsAreTheOriginalBlocks() {
         int blocks = 0;
         for (RealCborFixturesAccess.Block block : RealCborFixturesAccess.blocks()) {

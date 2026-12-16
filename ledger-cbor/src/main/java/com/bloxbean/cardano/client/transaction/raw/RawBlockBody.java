@@ -2,6 +2,7 @@ package com.bloxbean.cardano.client.transaction.raw;
 
 import com.bloxbean.cardano.client.common.cbor.CborHead;
 import com.bloxbean.cardano.client.common.cbor.CborSpan;
+import com.bloxbean.cardano.client.crypto.Blake2bUtil;
 import com.bloxbean.cardano.client.exception.CborRuntimeException;
 import com.bloxbean.cardano.client.spec.Era;
 
@@ -99,6 +100,17 @@ public final class RawBlockBody {
      * Builds a unified Dijkstra body. The caller supplies the validity decisions and certificates. As with
      * {@link RawBlock}, this does not check ledger rules or verify signatures.
      * <p>
+     * To rebuild a Dijkstra block, retain each transaction's validity flag and extract the Peras payload
+     * with {@link RawItems#bytes(CborSpan)}. The span returned by {@link RawBlock#perasCertificate()}
+     * includes the CBOR byte string header, which this method writes for you.
+     * <pre>{@code
+     * List<byte[]> transactions = new ArrayList<>();
+     * for (int i = 0; i < block.txCount(); i++)
+     *     transactions.add(block.transaction(i).bytes());
+     * RawBlockBody body = RawBlockBody.dijkstra(transactions, block.leiosCertificate().orElse(null),
+     *         block.perasCertificate().map(RawItems::bytes).orElse(null));
+     * }</pre>
+     * <p>
      * Experimental: Dijkstra is not final; this may change in any release.
      *
      * @param transactions as for {@link #of(Era, List)}. To keep the flags of an existing Dijkstra block, use
@@ -162,7 +174,9 @@ public final class RawBlockBody {
      * @return the block body hash the header declares, as {@link RawBlock#bodyHash()} computes it
      */
     public byte[] hash() {
-        return RawBlock.bodyHash(parts);
+        if (EraSpec.of(era).blockLayout == BlockLayout.UNIFIED)
+            return Blake2bUtil.blake2bHash256(parts.get(0));
+        return RawBlock.parallelBodyHash(parts);
     }
 
     /**
