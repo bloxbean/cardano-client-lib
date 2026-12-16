@@ -1,6 +1,7 @@
 package com.bloxbean.cardano.client.transaction.spec.script;
 
 import co.nstant.in.cbor.model.Array;
+import com.bloxbean.cardano.client.address.Credential;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +27,31 @@ class NativeScriptEvaluatorTest {
         boolean result = NativeScriptEvaluator.evaluate(script, keys, invalidBefore, invalidHereafter);
         assertThat(result).as("evalTimelock on %s", script).isEqualTo(evalTimelock(script, keys, invalidBefore, invalidHereafter));
         return result;
+    }
+
+    @Test
+    void guardsUseCredentialKindAndAreIndependentOfSignatures() {
+        RequireGuard script = new RequireGuard(Credential.fromKey(A));
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(), null, null,
+                Set.of(Credential.fromKey(A)))).isTrue();
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(A), null, null,
+                Set.of(Credential.fromScript(A)))).isFalse();
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(A), null, null, Set.of())).isFalse();
+        assertThatThrownBy(() -> NativeScriptEvaluator.evaluate(script, Set.of(A), null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> NativeScriptEvaluator.evaluateDijkstra(script, Set.of(), null, null, null))
+                .isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void nestedGuardUsesTheExistingIterativeThresholdWalk() {
+        NativeScript script = new ScriptAtLeast(2).addScript(new ScriptPubkey(A))
+                .addScript(new RequireGuard(Credential.fromScript(B)));
+        for (int i = 0; i < 10000; i++) script = new ScriptAll().addScript(script);
+        Set<Credential> guards = Set.of(Credential.fromScript(B));
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(A), null, null, guards)).isTrue();
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(), null, null, guards)).isFalse();
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(A), null, null, Set.of())).isFalse();
     }
 
     @Test

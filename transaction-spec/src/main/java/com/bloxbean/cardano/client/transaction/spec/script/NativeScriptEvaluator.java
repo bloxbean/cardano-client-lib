@@ -1,5 +1,7 @@
 package com.bloxbean.cardano.client.transaction.spec.script;
 
+import com.bloxbean.cardano.client.address.Credential;
+
 import java.math.BigInteger;
 import java.util.List;
 import java.util.Objects;
@@ -36,6 +38,28 @@ public final class NativeScriptEvaluator {
      * @return whether the script holds
      */
     public static boolean evaluate(NativeScript script, Set<String> vkeyHashesHex, Long invalidBefore, Long invalidHereafter) {
+        return evaluate(script, vkeyHashesHex, invalidBefore, invalidHereafter, null);
+    }
+
+    /**
+     * Experimental Dijkstra evaluation. A RequireGuard leaf tests membership of this body's guards
+     * (key 14). The credential kind is significant. Key witnesses and required top-level guards
+     * (key 24) do not supply this set.
+     *
+     * @param script the native script
+     * @param vkeyHashesHex witness key hashes for this body
+     * @param invalidBefore lower validity bound or null
+     * @param invalidHereafter upper validity bound or null
+     * @param guards guard credentials of this body, empty if absent
+     * @return whether the script holds
+     */
+    public static boolean evaluateDijkstra(NativeScript script, Set<String> vkeyHashesHex, Long invalidBefore,
+                                           Long invalidHereafter, Set<Credential> guards) {
+        return evaluate(script, vkeyHashesHex, invalidBefore, invalidHereafter, Objects.requireNonNull(guards, "guards"));
+    }
+
+    private static boolean evaluate(NativeScript script, Set<String> vkeyHashesHex, Long invalidBefore,
+                                    Long invalidHereafter, Set<Credential> guards) {
         Objects.requireNonNull(vkeyHashesHex, "vkeyHashesHex");
         Frame top = null;
         NativeScript current = script;
@@ -51,7 +75,7 @@ public final class NativeScriptEvaluator {
                 }
                 holds = frame.decided;
             } else {
-                holds = holds(current, vkeyHashesHex, invalidBefore, invalidHereafter);
+                holds = holds(current, vkeyHashesHex, invalidBefore, invalidHereafter, guards);
             }
             // hand the result up until a frame needs another sub-script
             while (true) {
@@ -68,7 +92,11 @@ public final class NativeScriptEvaluator {
         }
     }
 
-    private static boolean holds(NativeScript script, Set<String> vkeyHashesHex, Long invalidBefore, Long invalidHereafter) {
+    private static boolean holds(NativeScript script, Set<String> vkeyHashesHex, Long invalidBefore,
+                                 Long invalidHereafter, Set<Credential> guards) {
+        if (guards != null && script instanceof RequireGuard guard) {
+            return guards.contains(Objects.requireNonNull(guard.getCredential(), "RequireGuard credential"));
+        }
         if (script instanceof ScriptPubkey) {
             String keyHash = Objects.requireNonNull(((ScriptPubkey) script).getKeyHash(), "ScriptPubkey key hash");
             return vkeyHashesHex.contains(keyHash);
