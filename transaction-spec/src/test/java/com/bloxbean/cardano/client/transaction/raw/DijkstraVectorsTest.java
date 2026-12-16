@@ -69,6 +69,27 @@ class DijkstraVectorsTest {
     // ---- blocks and headers ----
 
     @Test
+    void rebuildingEveryDijkstraBlockReproducesItsBytesAndHeaderCommitments() throws IOException {
+        for (Vector vector : vectors("block")) {
+            RawBlock original = block(vector.cbor());
+            List<byte[]> transactions = new ArrayList<>();
+            for (int i = 0; i < original.txCount(); i++)
+                transactions.add(original.transaction(i).bytes());
+            RawBlockBody body = RawBlockBody.dijkstra(transactions, original.leiosCertificate().orElse(null),
+                    original.perasCertificate().map(RawItems::bytes).orElse(null));
+
+            assertThat(body.size()).as(vector.name()).isEqualTo(original.rawHeader().bodySize());
+            assertThat(body.hash()).as(vector.name()).isEqualTo(original.rawHeader().bodyHash());
+            assertThat(body.invalidTxIndexes()).as(vector.name()).isEqualTo(original.invalidTxIndexes());
+            byte[] rebuilt = body.block(original.header().bytes());
+            // Some vectors are bare blocks. The writer always supplies the hard-fork envelope.
+            CborSpan top = CborSpan.of(vector.cbor());
+            byte[] actual = top.get(0).majorType() == 0 ? rebuilt : CborSpan.of(rebuilt).get(1).bytes();
+            assertThat(actual).as(vector.name()).isEqualTo(vector.cbor());
+        }
+    }
+
+    @Test
     void everyBlockReadsAndWalksWithItsRecordedValues() throws IOException {
         Map<String, String> hashes = new HashMap<>();
         int withCertificate = 0;
