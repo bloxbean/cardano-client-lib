@@ -7,9 +7,11 @@ import com.bloxbean.cardano.client.function.TxOutputBuilder;
 import com.bloxbean.cardano.client.function.exception.TxBuildException;
 import com.bloxbean.cardano.client.function.helper.MintCreators;
 import com.bloxbean.cardano.client.function.helper.OutputBuilders;
+import com.bloxbean.cardano.client.plutus.spec.PlutusScript;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV1Script;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV2Script;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV4Script;
 import com.bloxbean.cardano.client.quicktx.IntentContext;
 import com.bloxbean.cardano.client.quicktx.serialization.VariableResolver;
 import com.bloxbean.cardano.client.spec.Script;
@@ -27,7 +29,11 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import lombok.*;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+import lombok.SneakyThrows;
 
 import java.math.BigInteger;
 import java.util.List;
@@ -85,7 +91,7 @@ public class MintingIntent implements TxIntent {
 
     /**
      * Script type for proper deserialization.
-     * 0 = NativeScript, 1 = PlutusV1Script, 2 = PlutusV2Script, 3 = PlutusV3Script
+     * 0 = NativeScript, 1 = PlutusV1Script, 2 = PlutusV2Script, 3 = PlutusV3Script, 4 = PlutusV4Script
      */
     @JsonProperty("script_type")
     private Integer scriptType;
@@ -96,13 +102,19 @@ public class MintingIntent implements TxIntent {
     }
 
     /**
-     * Get script hex for serialization.
-     * Computed from original script when serializing.
+     * Returns the full CBOR encoding of an inline minting policy. For Plutus V1–V4,
+     * this includes the outer byte string consumed by the decoder. Native scripts
+     * use the CBOR array returned by their serializer.
+     *
+     * @return the script hex, or null for a policy reference
      */
     @JsonProperty("script_hex")
     public String getScriptHex() {
         if (hasPolicyRef()) {
             return null;
+        }
+        if (script instanceof PlutusScript plutus) {
+            return plutus.getCborHex();
         }
         if (script != null) {
             try {
@@ -141,8 +153,13 @@ public class MintingIntent implements TxIntent {
     }
 
     /**
-     * Factory method to create MintingIntention from script hex and type.
-     * This is used during deserialization from YAML/JSON.
+     * Creates a minting intent from the script fields of a YAML or JSON document.
+     *
+     * @param scriptHex full CBOR hex as returned by {@link #getScriptHex()}
+     * @param scriptType 0 for native scripts or 1–4 for the Plutus version
+     * @param assets assets to mint or burn
+     * @param receiver optional destination address
+     * @return the minting intent
      */
     public static MintingIntent fromHex(String scriptHex, Integer scriptType, List<Asset> assets, String receiver) {
         return MintingIntent.builder()
@@ -396,6 +413,9 @@ public class MintingIntent implements TxIntent {
             case 3: // PlutusV3Script
                 var byteString3 = CborItems.decode(scriptBytes, ByteString.class, "script_hex");
                 return PlutusV3Script.deserialize(byteString3);
+            case 4: // PlutusV4Script
+                var byteString4 = CborItems.decode(scriptBytes, ByteString.class, "script_hex");
+                return PlutusV4Script.deserialize(byteString4);
             default:
                 throw new TxBuildException("Invalid script type for minting: " + type);
         }
