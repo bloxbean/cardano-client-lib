@@ -20,8 +20,17 @@ import java.util.Objects;
  * accepted by Aiken. A few malformed shapes Aiken would also accept (for example a neighbor nibble equal to the
  * path nibble) are rejected, so CCL never accepts a proof Aiken rejects.</p>
  *
- * <p>Exclusion proofs also get stricter shape checks on the terminal step and on Fork neighbor prefix lengths.
- * An honest proof fails them only with negligible probability.</p>
+ * <p>Two more CCL-only shape checks:</p>
+ * <ul>
+ *   <li>In inclusion and exclusion proofs, a Fork neighbor's prefix must end before the last nibble of the path.
+ *   Every branch in a trie meets this, so honest proofs always pass.</li>
+ *   <li>The terminal step of an exclusion proof at an odd cursor must have one reading only. There a leaf's
+ *   {@code suffix} encoding is {@code 00}, one nibble, then the packed key bytes. If every packed byte is at most
+ *   15, the same bytes are also a valid list of Fork prefix nibbles. The terminal node would then have a Leaf
+ *   reading and a Fork reading. Both give the same exclusion root but different inclusion roots, so both are
+ *   rejected. An honest proof fails this check only with negligible probability, provided the
+ *   {@link HashFunction} is cryptographic and paths are uniformly random.</li>
+ * </ul>
  */
 public final class WireProof {
 
@@ -219,7 +228,8 @@ public final class WireProof {
 
     /**
      * CCL-only check on the node a terminal Fork step rebuilds in an exclusion proof. At an odd cursor its prefix
-     * must not start with nibble 0 at the length of a leaf suffix encoding.
+     * must not start with nibble 0 at the length of a leaf suffix encoding, or it would also read as a leaf.
+     * The decoder already limits prefix bytes to nibbles, so the first byte and the length decide it.
      */
     private static void checkTerminalForkShape(Ctx ctx, int cursor, byte[] prefix) {
         if ((cursor & 1) == 1 && prefix.length == oddSuffixEncodingLength(ctx, cursor) && prefix[0] == 0) {
@@ -229,7 +239,7 @@ public final class WireProof {
 
     /**
      * CCL-only check on a terminal Leaf step of an exclusion proof. At an odd cursor at least one raw key byte
-     * past the cursor must be above 15.
+     * past the cursor must be above 15. Otherwise the leaf's suffix encoding would also read as Fork prefix nibbles.
      */
     private static void checkTerminalLeafShape(int cursor, byte[] keyHash) {
         if ((cursor & 1) == 0) {
