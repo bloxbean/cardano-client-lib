@@ -141,16 +141,24 @@ Intent types:
 
 Unknown keys under the document root, `tx`, `context`, and core intents fail (see [Strict Reading](#strict-reading)).
 
-### Plutus V4 minting policies (experimental)
+### Inline Plutus minting policies
 
-On the development branch, a `minting` intent with `script_type: 4` reads the policy body from
-`script_hex`. Use the hex returned by `MintingIntent.getScriptHex()`. Adding another CBOR byte
-string wrapper changes the policy ID. QuickTx places the policy in the V4 witness set, which
-requires `withSerializationEra(Era.Dijkstra)`.
+For a `minting` intent, set `script_type` to the Plutus version (1–4) and copy the policy's
+full `cborHex` into `script_hex`, including the outer CBOR byte string. This is the same
+encoding used by validator attachments in `cbor_hex`. For example, if the policy's
+`cborHex` is `46450102002499`, use `"46450102002499"` as written. Removing the leading
+`46` changes the bytes used to compute the policy ID.
 
-This covers policy decoding and witness attachment. The separate `script_minting` intent handles
-redeemers. See [#769](https://github.com/bloxbean/cardano-client-lib/issues/769) for the remaining
-work on V4 evaluation and script data hashes.
+If an earlier TxPlan writer produced your inline policies, regenerate them from the original
+scripts and check the policy IDs before signing. Handwritten plans that already contain the
+full `cborHex` need no change. Native scripts (`script_type: 0`) still use their CBOR array.
+
+**Plutus V4 is experimental.** The development branch supports V4 policy decoding and witness
+attachment. V4 witnesses require `withSerializationEra(Era.Dijkstra)`. The separate
+`Tx.mintAsset(PlutusScript, …)` path creates a `script_minting` intent and a validator attachment.
+A V4 attachment currently loses its version during YAML serialization, so the restored plan
+cannot attach the validator. [Issue #769](https://github.com/bloxbean/cardano-client-lib/issues/769)
+tracks this limitation, V4 evaluation and script data hashes.
 
 ### Plans with extensions
 
