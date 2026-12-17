@@ -1,11 +1,13 @@
 package com.bloxbean.cardano.client.transaction.spec.script;
 
 import com.bloxbean.cardano.client.address.Credential;
+import com.bloxbean.cardano.client.transaction.spec.TransactionBody;
 
 import java.math.BigInteger;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Evaluates a native script as the ledger does ({@code evalTimelock}, cardano-ledger allegra {@code Scripts.hs}),
@@ -42,8 +44,9 @@ public final class NativeScriptEvaluator {
     }
 
     /**
-     * Experimental Dijkstra evaluation. A RequireGuard leaf tests membership of this body's guards
-     * (key 14). The credential kind is significant. Key witnesses and required top-level guards
+     * Experimental Dijkstra evaluation. A {@link RequireGuard} leaf checks the credential kind and hash
+     * against this body's guards (key 14). Use {@link #dijkstraGuards(TransactionBody)} to include
+     * bare key hashes stored in {@code requiredSigners}. Witnesses and required top-level guards
      * (key 24) do not supply this set.
      *
      * @param script the native script
@@ -56,6 +59,27 @@ public final class NativeScriptEvaluator {
     public static boolean evaluateDijkstra(NativeScript script, Set<String> vkeyHashesHex, Long invalidBefore,
                                            Long invalidHereafter, Set<Credential> guards) {
         return evaluate(script, vkeyHashesHex, invalidBefore, invalidHereafter, Objects.requireNonNull(guards, "guards"));
+    }
+
+    /**
+     * Reads key 14 for experimental Dijkstra evaluation. The body stores credential entries in
+     * {@code guards} and bare key hashes in {@code requiredSigners}. Each bare hash counts as a
+     * key credential, even when the corresponding witness is absent.
+     *
+     * @param body the transaction or sub-transaction body being evaluated
+     * @return the credentials for {@link #evaluateDijkstra}, or an empty set if key 14 is absent
+     * @throws IllegalArgumentException if both representations of key 14 are populated
+     */
+    public static Set<Credential> dijkstraGuards(TransactionBody body) {
+        Objects.requireNonNull(body, "body");
+        List<Credential> guards = body.getGuards();
+        List<byte[]> requiredSigners = body.getRequiredSigners();
+        if (requiredSigners == null || requiredSigners.isEmpty())
+            return guards == null ? Set.of() : Set.copyOf(guards);
+        if (guards != null && !guards.isEmpty())
+            throw new IllegalArgumentException("TransactionBody.requiredSigners and guards both fill key 14");
+
+        return requiredSigners.stream().map(Credential::fromKey).collect(Collectors.toUnmodifiableSet());
     }
 
     private static boolean evaluate(NativeScript script, Set<String> vkeyHashesHex, Long invalidBefore,
