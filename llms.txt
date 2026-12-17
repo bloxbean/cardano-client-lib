@@ -1,6 +1,6 @@
 # Cardano Client Lib
 
-> A Java library for building, signing and submitting Cardano transactions. Latest preview 0.8.0-pre7, Conway era, Java 17+. Latest stable 0.7.3, Java 11+, which doesn't include preview features.
+> A Java library for building, signing and submitting Cardano transactions. Latest preview 0.8.0-pre8, Conway era, Java 17+. Latest stable 0.7.3, Java 11+, which doesn't include preview features.
 
 ## Pick the right API first
 
@@ -129,7 +129,7 @@ most often make with this library and how to avoid them.
 
 ## Modules
 
-All artifacts use group `com.bloxbean.cardano` and version `0.8.0-pre7`.
+All artifacts use group `com.bloxbean.cardano` and version `0.8.0-pre8`.
 
 ### recommended
 

@@ -3,7 +3,7 @@
   "library": "cardano-client-lib",
   "repository": "https://github.com/bloxbean/cardano-client-lib",
   "docs": "https://cardano-client.dev",
-  "version": "0.8.0-pre7",
+  "version": "0.8.0-pre8",
   "stableVersion": "0.7.3",
   "group": "com.bloxbean.cardano",
   "javaBaseline": 17,
