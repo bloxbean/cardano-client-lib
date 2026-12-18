@@ -216,6 +216,31 @@ class HaskellPolicyTest {
         bothReject(HexUtil.decodeHexString("84" + BODY + "a0" + "f6" + "f5"), "block_transaction");
     }
 
+    /**
+     * Auxiliary data is a {@code RecD} record below decoder version 12 (Alonzo/TxAuxData.hs:245-252): the node refuses
+     * {@code 9f <metadata> <scripts> ff}, as this policy does. {@code RecD} reads an indefinite header's break before
+     * the fields (Decoding/Coders.hs:482), so the node takes {@code 9f ff <metadata> <scripts>}, a transaction that is
+     * not one CBOR item; this policy refuses it. A known gap, for every pre-12 {@code RecD} record (#779): turn this
+     * around when it is closed.
+     */
+    @Test
+    void auxiliaryDataIsARecDRecord() {
+        bothAcceptTx("84" + BODY + "a0" + "f5" + "82" + "a0" + "80");
+        bothReject(HexUtil.decodeHexString("84" + BODY + "a0" + "f5" + "9f" + "a0" + "80" + "ff"),
+                "auxiliary data [metadata, scripts] (RecD)");
+        byte[] breakFirst = HexUtil.decodeHexString("84" + BODY + "a0" + "f5" + "9fff" + "a0" + "80");
+        assertThatThrownBy(() -> HaskellPolicy.CONWAY.transaction(breakFirst))
+                .isInstanceOf(LedgerDecodingException.class).hasMessageContaining("trailing bytes");
+        assertThatThrownBy(() -> RawTx.walk(breakFirst, Era.Conway, HaskellPolicy.CONWAY))
+                .hasMessageContaining("trailing bytes");
+    }
+
+    private static void bothAcceptTx(String hex) {
+        byte[] tx = HexUtil.decodeHexString(hex);
+        assertThatCode(() -> HaskellPolicy.CONWAY.transaction(tx)).doesNotThrowAnyException();
+        assertThatCode(() -> RawTx.walk(tx, Era.Conway, HaskellPolicy.CONWAY)).doesNotThrowAnyException();
+    }
+
     @Test
     void aCertificateIsWalkedInTheBody() {
         bothAccept("a4" + INPUTS + OUTPUTS + FEE + "0481" + "8200" + CRED, "a0");

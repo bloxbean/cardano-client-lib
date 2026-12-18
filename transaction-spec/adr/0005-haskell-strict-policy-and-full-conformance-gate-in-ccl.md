@@ -770,6 +770,17 @@ chain-sync envelope names; a header read with no era, and `p.block`'s, are read 
     it does, except on the 65 reviewed divergences of `cardano-node-divergences-a5ce5c28.txt`; a new difference, or one
     that is gone, fails. The site's own repository (pragma-org/node-diversity-conformance `3b43c2a9`, Yano's pin) holds
     no samples: its scenario names the dataset.
+  - Why the 64 auxiliary data samples are "valid" (section 1.2 said only that deployed nodes refuse them): the dataset
+    decodes `auxiliary_data` and `auxiliary_data_array` with a plain decoder of cardano-ledger's test library
+    (`Test/Cardano/Ledger/Alonzo/Binary/Annotator.hs`, `decodeRecordNamed`), which takes
+    `9f <metadata> <scripts> ff`. cardano-node 11.1.3 reads a transaction's auxiliary data with the production
+    `Annotator` decoder, a `RecD` record below decoder version 12 (`Alonzo/TxAuxData.hs:245-252`), which refuses it; CCL
+    follows the node. Headers are read through the production `Annotator` decoder, so their labels are the node's. Of
+    the nodes the site shows at 100%, Bean refuses these samples in its node and maps the rule to the test decoder for
+    its report only; Amaru takes either array form and keeps the bytes it read.
+  - Known gap (#779): `RecD` reads an indefinite header's break before the fields, so the node takes
+    `9f ff <fields>` (not one CBOR item) for every `RecD` record below version 12; the policy refuses it
+    (`HaskellPolicyTest.auxiliaryDataIsARecDRecord`). The dataset has no such sample.
   - Yano's `06e42570`: a URL or a non-empty collection is checked at its entry, so a rejection names the record and key;
     `check` lists those types (J9). Reason codes unchanged. Yano's `54fefd31` (one decoder version) and `70ed6ace`
     (Byron address) are not taken: the first is against this ADR's per-era `forEra`, the second is not needed here (`ByronAddress`
