@@ -25,13 +25,11 @@ below remains the advanced/server path with caller-owned resources.
 | Server-owned continuous submission | `FlowEngine`, `TxFlowStream` | Recommended explicit-resource front door |
 | New portable or server-side flows | `TxFlowCodec`, `FlowExecutionRequest`, `FlowEngine` | Current |
 | Programmatic definition construction | `TxFlow`, `FlowStep`, exactly-one-transaction `TxPlan` | Supported portable subset |
-| Existing preview integrations | `FlowExecutor`, `FlowResult`, legacy YAML | Compatibility API |
 
-New applications should use `FlowEngine`. `FlowExecutor` remains available for compatibility, but
-it combines definition and execution concerns and is not the canonical durable-runtime API.
+Use `FlowEngine` (or `FlowRuntime` for managed scripts and small applications) to execute flows.
 Programmatic definitions submitted to `FlowEngine` follow the same portable boundary as YAML/JSON:
-Java factories, multi-transaction or variable-bearing `TxPlan` values, legacy dependencies, and
-step-local retry overrides remain compatibility-only constructs.
+each step carries a single-transaction `TxPlan` without legacy flow variables, legacy step
+dependencies, or step-local retry overrides.
 
 ## Dependencies
 
@@ -61,13 +59,13 @@ and preferably an application-managed `DataSource` or connection pool.
 
 ## Portable definition
 
-Portable documents use `txflow.cardano-client.dev/v1alpha1`. Each step embeds the QuickTx
+Portable documents use `txflow.cardano-client.dev/v1`. Each step embeds the QuickTx
 single-transaction projection (`tx` plus optional `context`). During compilation, TxFlow wraps
 that projection in a QuickTx `TransactionDocument` and creates a fresh, one-transaction executable
 `TxPlan`; it is not a second independent transaction definition.
 
 ```yaml
-api_version: txflow.cardano-client.dev/v1alpha1
+api_version: txflow.cardano-client.dev/v1
 kind: TxFlow
 metadata:
   name: send-payment
@@ -107,14 +105,14 @@ spec:
 earlier step, name the output and consume it with `flow_output`; ordering alone does not select a
 UTxO.
 
-The published `quicktx-transaction-v1alpha1.schema.json` describes the embedded projection backed
+The published `txplan-v1.schema.json` describes the embedded projection backed
 by `TransactionDocument.TxContent` and `TransactionDocument.TxContext`. It should not be described
 as a full schema for every programmatic `TxIntent`: some intent implementations do not yet have
 portable JSON/YAML entries. Treat the portable schema and codec as the source of truth for what can
 be authored in a document.
 
-The historical `tx.from_wallet` field is parsed for schema compatibility but is not materialized by
-the current QuickTx `TxPlan` projection. Compilation rejects it with
+The historical `tx.from_wallet` field is not part of the TxPlan schema and is not materialized by
+QuickTx; the standalone readers reject it too. Compilation rejects it with
 `TXFLOW_TRANSACTION_FROM_WALLET_UNSUPPORTED`; use `tx.from_ref` and an application resource resolver.
 Portable compilation also rejects fields unknown to the concrete QuickTx transaction or intent
 model with `TXFLOW_TRANSACTION_FIELD_UNKNOWN` and runs the intent's existing model validation before
@@ -207,7 +205,7 @@ intents, once the operator registers the extension. TxFlow needs no code for a s
 
 ```java
 FlowRuntime runtime = FlowRuntime.builder(backend)
-        .extension(programmableTokens)   // also FlowEngine.Builder.extension / FlowExecutor.withExtension
+        .extension(programmableTokens)   // or FlowEngine.Builder.extension(...)
         .build();
 ```
 
@@ -231,7 +229,7 @@ FlowRuntime runtime = FlowRuntime.builder(backend)
   the backend evaluator knows only confirmed UTxOs. Supply one per step from the step's UTxO view,
   which also resolves the funding steps' outputs the built transaction references:
   `.txEvaluator((utxos, params) -> new AikenTransactionEvaluator(utxos, params, scripts))` on
-  `FlowEngine.Builder` or `FlowRuntime.Builder`, or `FlowExecutor.withTxEvaluator(...)`.
+  `FlowEngine.Builder` or `FlowRuntime.Builder`.
 
 See [ADR 0008](adr/0008-generic-quicktx-extensions-in-txflow.md).
 
@@ -372,13 +370,11 @@ dedup only — read the durability guide before pairing them with a redelivering
 - [Current public guide](https://cardano-client.dev/txflow/overview/)
 - [Portable authoring migration](docs/PORTABLE_TXFLOW_MIGRATION.md)
 - [Durable runtime contract](docs/DURABLE_RUNTIME.md)
-- [Detailed design and compatibility reference](docs/DESIGN_AND_USAGE.md)
 - [ADR 0002: portable contract and runtime](adr/0002-portable-txflow-contract-and-runtime.md)
 - [ADR 0003: relational durable store extension](adr/0003-relational-durable-store-extension.md)
 - [ADR 0008: generic QuickTx extension support](adr/0008-generic-quicktx-extensions-in-txflow.md)
 
-The public guide is the recommended learning path. The design document and legacy public pages
-remain useful when maintaining an existing `FlowExecutor` integration.
+The public guide is the recommended learning path for `FlowEngine` and `FlowRuntime`.
 
 ## Developer map
 
@@ -392,7 +388,7 @@ point:
 | Portable definition values | `txflow.model` | parameter declarations, bindings, transaction templates, output selectors |
 | Compilation | `txflow.compile` | binding, policy/resource preflight, fresh per-run `TxPlan` materialization, fingerprints |
 | Runtime | `txflow.exec` | request admission, spending coordination, execution, events, results, error mapping |
-| Requested/server policy | `txflow.config` | confirmation, retry, rollback, validity, and host-enforced limits |
+| Requested/server policy | `txflow.config` | confirmation, retry, rollback, and host-enforced limits |
 | Logical resources | `txflow.resource` | normalized references, public descriptors, capabilities, contention identities |
 | Durable contract | `txflow.store` | snapshots, attempts, journals, idempotency, leases, fences, store codec |
 | Reconciliation | `txflow.recovery` | attempt selection, signed-payload verification, chain observation, safe resubmission |

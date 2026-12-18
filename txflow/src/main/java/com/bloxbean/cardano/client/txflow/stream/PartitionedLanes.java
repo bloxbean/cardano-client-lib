@@ -73,6 +73,7 @@ public final class PartitionedLanes {
     private final List<String> laneAddresses;
     private final Amount seedPerLane;
     private final boolean bootstrap;
+    private final String bootstrapSigner;
 
     private PartitionedLanes(Builder builder) {
         this.fundingSource = builder.fundingSource;
@@ -97,11 +98,14 @@ public final class PartitionedLanes {
             throw new IllegalArgumentException("seedPerLane quantity must be positive");
         }
         this.bootstrap = builder.bootstrap;
+        this.bootstrapSigner = fundingSource.kind() == LaneFundingScope.Kind.FUNDING_REF
+                ? fundingSource.source() : builder.bootstrapSigner;
     }
 
     /**
      * Starts a partitioning configuration whose bootstrap draws from a funding
-     * address.
+     * address. For an automatic split, register the account and specify its
+     * payment signer with {@link Builder#bootstrapSigner(String)}.
      *
      * @param fundingAddress funding source address the fan-out spends from
      * @return builder
@@ -113,6 +117,7 @@ public final class PartitionedLanes {
     /**
      * Starts a partitioning configuration whose bootstrap draws from a funding
      * reference URI ({@code from_ref}, e.g. {@code account://treasury}).
+     * The same reference supplies the split transaction's payment signer.
      *
      * @param fundingRef funding source reference the fan-out spends from
      * @return builder
@@ -167,8 +172,17 @@ public final class PartitionedLanes {
         return bootstrap;
     }
 
+    /**
+     * @return payment signer reference for the split transaction, or null for
+     *         an address without a configured signer
+     */
+    public String bootstrapSigner() {
+        return bootstrapSigner;
+    }
+
     /** Builder for {@link PartitionedLanes}. */
     public static final class Builder {
+        private String bootstrapSigner;
         private final LaneFundingScope fundingSource;
         private final List<String> laneAddresses = new ArrayList<>();
         private Amount seedPerLane;
@@ -228,6 +242,25 @@ public final class PartitionedLanes {
          */
         public Builder seedPerLane(Amount amount) {
             this.seedPerLane = amount;
+            return this;
+        }
+
+        /**
+         * Names the registered payment signer for an address-funded split.
+         * A funding reference already supplies its own signer. This does not
+         * change the funding source, bootstrap claim, or subsequent lane payments.
+         *
+         * @param ref signer reference for the funding address
+         * @return this builder
+         */
+        public Builder bootstrapSigner(String ref) {
+            if (fundingSource.kind() != LaneFundingScope.Kind.ADDRESS) {
+                throw new IllegalStateException("fromRef already supplies the bootstrap signer");
+            }
+            if (ref == null || ref.isBlank()) {
+                throw new IllegalArgumentException("bootstrap signer reference must not be blank");
+            }
+            this.bootstrapSigner = ref;
             return this;
         }
 

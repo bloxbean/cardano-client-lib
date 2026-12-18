@@ -113,7 +113,7 @@ before the runtime.
 
 Every item has two identities:
 
-- **`itemId`** — the caller-visible handle for receipts, `getItemStatus(...)`, and cancellation.
+- **`itemId`** — the caller-visible handle for receipts, `itemStatus(...)`, and cancellation.
 - **`idempotencyKey`** — the business identity that defines the engine claim (defaults to the
   `itemId` when unset). Use the upstream identity you already have: an order id, a message id, an
   outbox row id.
@@ -162,16 +162,16 @@ a full buffer:
 
 ```java
 EmitResult result = stream.trySubmit(item);
-switch (result.getStatus()) {
+switch (result.status()) {
     case OK:
     case DUPLICATE_ATTACHED:
-        TxStreamReceipt receipt = result.getReceipt();
+        TxStreamReceipt receipt = result.receipt();
         break;
     case FULL:       // bounded buffer full — retry later
         break;
-    case CONFLICT:   // same item id, different content: result.getConflict()
+    case CONFLICT:   // same item id, different content: result.conflict()
         break;
-    case REJECTED:   // typed cause in result.getRejection()
+    case REJECTED:   // typed cause in result.rejection()
         break;
     case PAUSED:     // ownership standby — park the item and retry; not terminal
         break;
@@ -195,9 +195,9 @@ try {
     return stream.submit("order-0042", plan)
             .awaitConfirmed(Duration.ofMinutes(5));
 } catch (TxStreamUncertainException uncertain) {
-    // DO NOT RESUBMIT: the transaction may still land. Look its hash up on chain.
-    String txHash = uncertain.result().getTransactionHash(); // may be null
-    throw uncertain;
+    // The original transaction may still land. Never resubmit here.
+    return stream.awaitResolution(uncertain.itemId(),
+            Duration.ofMinutes(2), Duration.ofSeconds(1));
 } catch (TxStreamTimeoutException timeout) {
     // A caller wait expired; inspect timeout.result(). Timeout is not failure.
     throw timeout;
@@ -208,19 +208,26 @@ try {
 }
 ```
 
-`stream.awaitResolution(itemId, timeout, interval)` can change that answer only on an engine with a
-`FlowExecutionStore`, once the stored execution is terminal. Otherwise it ends with
-`TxStreamTimeoutException`, so don't rely on it with plain `FlowRuntime`.
+On a stream opened with `FlowRuntime.open`, `reconcile(itemId)` checks the original transaction
+hash against the backend when a payment is uncertain. `awaitResolution` repeats that check on
+the caller thread. Neither call resubmits the payment. Confirmation requires the same hash,
+a block hash and height, and a positive validity flag. Missing details, a missing hash, or a
+provider error leave the outcome uncertain. If the wait expires, `awaitResolution` throws
+`TxStreamTimeoutException`. Keep the item ID and transaction hash for later reconciliation.
+
+This check applies to the built-in `perItem()` planner on an in-memory engine. Durable streams,
+template flows and shared executions rely on the engine snapshot. Configure the backend's
+request timeout separately, since an in-flight lookup can outlast the polling budget.
 
 `receipt.completion()` remains the non-cancelling asynchronous stage and `awaitSettled()` is the
 blocking API for callers that intentionally branch over every settled state. Both can expose
-`RECOVERY_REQUIRED`. `getItemStatus(itemId)` returns the live projection at any time:
+`RECOVERY_REQUIRED`. `itemStatus(itemId)` returns the live projection at any time:
 
 ```java
 // Live projection; read-through repair needs an engine with a store:
-Optional<TxStreamItemResult> current = stream.getItemStatus(receipt.itemId());
+Optional<TxStreamItemResult> current = stream.itemStatus(receipt.itemId());
 
-TxStreamStats stats = stream.getStats();
+TxStreamStats stats = stream.stats();
 long confirmed = stats.confirmedItemCount();
 int inFlight = stats.inFlightCount();
 ```
@@ -233,7 +240,7 @@ int inFlight = stats.inFlightCount();
 | `CONFIRMED` | The item's transaction confirmed on chain | yes |
 | `FAILED` | Conclusive failure; when a transaction was submitted first, its hash is retained | yes |
 | `CANCELLED` | Cancelled before producing a confirmed transaction | yes |
-| `RECOVERY_REQUIRED` | Disposition uncertain — typically submitted but unconfirmed inside a terminal flow. **The transaction may still confirm: reconcile, do not retry blindly.** Settles the receipt as a point-in-time answer. `getItemStatus`/`reconcile` can repair it only on an engine with a store, once the stored execution is terminal | settles the receipt |
+| `RECOVERY_REQUIRED` | Disposition uncertain — typically submitted but unconfirmed inside a terminal flow. **The transaction may still confirm: reconcile, do not retry blindly.** Settles the receipt as a point-in-time answer. `itemStatus`/`reconcile` can repair it only on an engine with a store, once the stored execution is terminal | settles the receipt |
 
 Two projection guarantees are worth internalizing: a transaction hash, once known, is never
 dropped from a later snapshot, and a submitted-but-unconfirmed transaction is never reported
@@ -248,7 +255,7 @@ portable flow at build time and accept a stream of invocations — useful for bu
 are the same flow with different bindings. This template shape ran green on the devnet:
 
 ```yaml
-api_version: txflow.cardano-client.dev/v1alpha1
+api_version: txflow.cardano-client.dev/v1
 kind: TxFlow
 metadata: {name: payout-template}
 spec:

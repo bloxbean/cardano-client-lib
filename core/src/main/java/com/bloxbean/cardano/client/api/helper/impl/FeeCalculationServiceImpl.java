@@ -36,6 +36,10 @@ public class FeeCalculationServiceImpl implements FeeCalculationService {
     //Here the goal is to make the fee calculation successful by reducing cost during transaction building.
     private final static BigInteger MIN_DUMMY_FEE = BigInteger.valueOf(100000);
 
+    //Conway's fixed reference script fee tiers, used when the protocol parameters do not carry them (before Dijkstra)
+    static final BigDecimal DEFAULT_REF_SCRIPT_COST_MULTIPLIER = BigDecimal.valueOf(1.2);
+    static final int DEFAULT_REF_SCRIPT_COST_STRIDE = 25_600;
+
     private TransactionBuilder transactionBuilder;
     private ProtocolParamsSupplier protocolParamsSupplier;
 
@@ -225,11 +229,31 @@ public class FeeCalculationServiceImpl implements FeeCalculationService {
             log.warn("No minFeeRefScriptCostPerByte found in protocol parameters. Using 0 as default value.");
         }
 
-        //https://github.com/IntersectMBO/cardano-ledger/blob/e77d4032a0b305baeabd5997df977ae579b2316e/eras/conway/impl/src/Cardano/Ledger/Conway/Tx.hs#L98
-        BigDecimal multiplier = BigDecimal.valueOf(1.2);
-        int sizeIncrement = 25_600; // 25KiB
+        return tierRefScriptFee(refScriptCostMultiplier(protocolParams), refScriptCostStride(protocolParams),
+                minFeeRefScriptCostPerByte, refScriptsSize);
+    }
 
-        return tierRefScriptFee(multiplier, sizeIncrement, minFeeRefScriptCostPerByte, refScriptsSize);
+    /**
+     * The factor the reference script price per byte grows by per tier: protocol parameter 37 from Dijkstra, else
+     * Conway's fixed 1.2.
+     */
+    static BigDecimal refScriptCostMultiplier(ProtocolParams protocolParams) {
+        BigDecimal multiplier = protocolParams.getRefScriptCostMultiplier();
+        if (multiplier != null && multiplier.signum() > 0)
+            return multiplier;
+        //https://github.com/IntersectMBO/cardano-ledger/blob/e77d4032a0b305baeabd5997df977ae579b2316e/eras/conway/impl/src/Cardano/Ledger/Conway/Tx.hs#L98
+        return DEFAULT_REF_SCRIPT_COST_MULTIPLIER;
+    }
+
+    /**
+     * The size in bytes of a reference script fee tier: protocol parameter 36 from Dijkstra, else Conway's fixed
+     * 25 600 (25 KiB).
+     */
+    static int refScriptCostStride(ProtocolParams protocolParams) {
+        Integer stride = protocolParams.getRefScriptCostStride();
+        if (stride != null && stride > 0)
+            return stride;
+        return DEFAULT_REF_SCRIPT_COST_STRIDE;
     }
 
     public BigInteger tierRefScriptFee(BigDecimal multiplier, int sizeIncrement, BigDecimal minRefScriptCostPerByte, long refScriptsSize) {

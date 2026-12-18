@@ -1,7 +1,14 @@
 package com.bloxbean.cardano.client.transaction.spec.script;
 
 import co.nstant.in.cbor.model.Array;
+import com.bloxbean.cardano.client.address.Credential;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
+import com.bloxbean.cardano.client.spec.Era;
+import com.bloxbean.cardano.client.transaction.spec.RequiredGuard;
+import com.bloxbean.cardano.client.transaction.spec.Transaction;
+import com.bloxbean.cardano.client.transaction.spec.TransactionBody;
+import com.bloxbean.cardano.client.transaction.spec.TransactionInput;
+import com.bloxbean.cardano.client.util.HexUtil;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
@@ -26,6 +33,74 @@ class NativeScriptEvaluatorTest {
         boolean result = NativeScriptEvaluator.evaluate(script, keys, invalidBefore, invalidHereafter);
         assertThat(result).as("evalTimelock on %s", script).isEqualTo(evalTimelock(script, keys, invalidBefore, invalidHereafter));
         return result;
+    }
+
+    @Test
+    void guardsUseCredentialKindAndAreIndependentOfSignatures() {
+        RequireGuard script = new RequireGuard(Credential.fromKey(A));
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(), null, null,
+                Set.of(Credential.fromKey(A)))).isTrue();
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(A), null, null,
+                Set.of(Credential.fromScript(A)))).isFalse();
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(A), null, null, Set.of())).isFalse();
+        assertThatThrownBy(() -> NativeScriptEvaluator.evaluate(script, Set.of(A), null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> NativeScriptEvaluator.evaluateDijkstra(script, Set.of(), null, null, null))
+                .isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void bareKeyHashesInKey14SatisfyOnlyKeyGuardsWithoutWitnesses() throws Exception {
+        TransactionBody body = new TransactionBody();
+        body.setRequiredSigners(List.of(HexUtil.decodeHexString(A), HexUtil.decodeHexString(B)));
+        Set<Credential> guards = NativeScriptEvaluator.dijkstraGuards(roundTripBody(body));
+
+        assertThat(guards).containsExactlyInAnyOrder(Credential.fromKey(A), Credential.fromKey(B));
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(new RequireGuard(Credential.fromKey(A)),
+                Set.of(), null, null, guards)).isTrue();
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(new RequireGuard(Credential.fromScript(A)),
+                Set.of(), null, null, guards)).isFalse();
+    }
+
+    @Test
+    void credentialEntriesInKey14KeepTheirKind() throws Exception {
+        TransactionBody body = new TransactionBody();
+        body.setGuards(List.of(Credential.fromKey(A), Credential.fromScript(A)));
+        assertThat(NativeScriptEvaluator.dijkstraGuards(roundTripBody(body)))
+                .containsExactlyInAnyOrder(Credential.fromKey(A), Credential.fromScript(A));
+    }
+
+    private static TransactionBody roundTripBody(TransactionBody body) throws Exception {
+        body.setInputs(List.of(new TransactionInput("00".repeat(32), 0)));
+        byte[] bytes = Transaction.builder().body(body).build().serialize(Era.Dijkstra);
+        return Transaction.deserialize(bytes, Era.Dijkstra).getBody();
+    }
+
+    @Test
+    void topLevelGuardsDoNotSupplyMissingKey14() {
+        TransactionBody body = new TransactionBody();
+        body.setRequiredTopLevelGuards(List.of(new RequiredGuard(Credential.fromKey(A), null)));
+        assertThat(NativeScriptEvaluator.dijkstraGuards(body)).isEmpty();
+    }
+
+    @Test
+    void rejectsConflictingRepresentationsOfKey14() {
+        TransactionBody body = new TransactionBody();
+        body.setGuards(List.of(Credential.fromScript(A)));
+        body.setRequiredSigners(List.of(HexUtil.decodeHexString(B)));
+        assertThatThrownBy(() -> NativeScriptEvaluator.dijkstraGuards(body))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("key 14");
+    }
+
+    @Test
+    void nestedGuardUsesTheExistingIterativeThresholdWalk() {
+        NativeScript script = new ScriptAtLeast(2).addScript(new ScriptPubkey(A))
+                .addScript(new RequireGuard(Credential.fromScript(B)));
+        for (int i = 0; i < 10000; i++) script = new ScriptAll().addScript(script);
+        Set<Credential> guards = Set.of(Credential.fromScript(B));
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(A), null, null, guards)).isTrue();
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(), null, null, guards)).isFalse();
+        assertThat(NativeScriptEvaluator.evaluateDijkstra(script, Set.of(A), null, null, Set.of())).isFalse();
     }
 
     @Test

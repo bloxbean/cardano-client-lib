@@ -3,10 +3,10 @@ package com.bloxbean.cardano.client.txflow.store.rdbms;
 import com.bloxbean.cardano.client.txflow.exec.FlowExecutionState;
 import com.bloxbean.cardano.client.txflow.store.FlowExecutionSnapshot;
 import com.bloxbean.cardano.client.txflow.stream.TxStreamException;
-import com.bloxbean.cardano.client.txflow.stream.TxStreamItemStatus;
-import com.bloxbean.cardano.client.txflow.stream.TxStreamItemRecord;
 import com.bloxbean.cardano.client.txflow.stream.TxStreamItemResult;
-import com.bloxbean.cardano.client.txflow.stream.TxStreamPlannedRecord;
+import com.bloxbean.cardano.client.txflow.stream.TxStreamItemStatus;
+import com.bloxbean.cardano.client.txflow.stream.store.TxStreamItemRecord;
+import com.bloxbean.cardano.client.txflow.stream.store.TxStreamPlannedRecord;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -72,7 +72,7 @@ class RdbmsTxStreamStateStoreTest {
         assertTrue(registrar.registerOrMatch(record));
         assertFalse(registrar.registerOrMatch(record));
         assertEquals(7, registrar.lastProjectionSequence("payouts", "one").orElseThrow());
-        assertEquals(TxStreamItemStatus.ACCEPTED, registrar.getItem("payouts", "one").orElseThrow().getStatus());
+        assertEquals(TxStreamItemStatus.ACCEPTED, registrar.getItem("payouts", "one").orElseThrow().status());
         assertFalse(inject.get(), "the projection-only insert must actually win the race");
     }
 
@@ -107,7 +107,7 @@ class RdbmsTxStreamStateStoreTest {
         assertTrue(store.isClosed());
         TxStreamException failure = assertThrows(TxStreamException.class,
                 () -> store.registerItem(new TxStreamItemRecord("item", "k", "l", "f", NOW)));
-        assertEquals("TXSTREAM_STORE_CLOSED", failure.getCode());
+        assertEquals("TXSTREAM_STORE_CLOSED", failure.code());
     }
 
     @Test
@@ -134,7 +134,7 @@ class RdbmsTxStreamStateStoreTest {
         // resolved secret. This sentinel value is deliberately never handed to the store.
         String secretValue = "SUPER_SECRET_SIGNING_KEY_VALUE";
         store.persistPlanned(new TxStreamPlannedRecord("payouts", "exec-1", "flow-key", "lane",
-                "addr:sender", "{\"apiVersion\":\"v1alpha1\"}",
+                "addr:sender", "{\"apiVersion\":\"v1\"}",
                 Map.of("amount", 100L),
                 Map.of("signingKey", "vault://payouts/key"),
                 Map.of("signingKey", "fp-9f8e7d"),

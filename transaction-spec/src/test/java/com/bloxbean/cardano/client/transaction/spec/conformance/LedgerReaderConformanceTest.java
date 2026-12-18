@@ -117,9 +117,9 @@ class LedgerReaderConformanceTest {
      * The Dijkstra samples generated with cardano-ledger 6176e413 whose rule is unchanged at the pin, or provably
      * reaches no changed part, of every rule with a table or a typed reader: {@code
      * cbor-conformance/dijkstra-usable-valid.txt} names them (ADR 0003 D4a, I15). They are those of
-     * cardano-cbor-dataset {@code 4fd977b2}, the gate's pin, whose Dijkstra samples equal those of {@code d4709b12}, the
-     * r6 pin; an earlier revision lacks some. Each is walked in Dijkstra with a policy that also checks every value's
-     * shape, and read with its typed reader if it has one.
+     * cardano-cbor-dataset {@code f8b238b4}, the gate's pin, whose Dijkstra samples equal those of {@code d4709b12},
+     * the r6 pin, under the portable directory names of f7833369; an earlier revision lacks some. Each is walked in
+     * Dijkstra with a policy that also checks every value's shape, and read with its typed reader if it has one.
      */
     @Test
     void everyUsableDijkstraSampleReadsAndWalks() throws IOException {
@@ -246,8 +246,8 @@ class LedgerReaderConformanceTest {
         List<String> rejected = new ArrayList<>();
         for (String[] sample : dijkstraSamples()) {
             listed.merge(sample[0], 1, Integer::sum);
-            Path file = Path.of(System.getProperty("cbor.dataset"), "dijkstra", sample[1]);
-            assertThat(file).as("a sample of cardano-cbor-dataset 4fd977b2").exists();
+            Path file = CborDataset.root().resolve("dijkstra").resolve(sample[1]);
+            assertThat(file).as("a sample of cardano-cbor-dataset f8b238b4").exists();
             try {
                 reads.get(sample[0]).accept(CborSpan.of(Files.readAllBytes(file)));
                 read.merge(sample[0], 1, Integer::sum);
@@ -266,10 +266,10 @@ class LedgerReaderConformanceTest {
      * Disputed: the dataset marks these valid, and the ledger at the pin rejects them, so the strict policy does
      * (Haskell is the source of truth). An empty set of bootstrap witnesses: from version 12, key 2 is decoded with
      * {@code decodeNonEmptySetLikeEnforceNoDuplicates} (alonzo {@code TxWits.hs}), which fails "Expected a non-empty
-     * set" ({@code Decoder.hs}, cardano-ledger 95b36905).
+     * set" ({@code Decoder.hs}, cardano-ledger 95b36905 and 4c43974d).
      */
     private static final List<String> DISPUTED_DIJKSTRA = List.of(
-            "transaction_witness_set/manual-valid/bootstrap-witnesses-empty.input.cbor: "
+            "transaction-witness-set/manual-valid/bootstrap-witnesses-empty.input.cbor: "
                     + "not a NONEMPTY_SET at offset 2");
 
     private static Consumer<CborSpan> walk(RecordSpec record) {
@@ -396,11 +396,13 @@ class LedgerReaderConformanceTest {
         }
     }
 
-    /** @return the valid samples of the rule that the reader rejects, with why */
+    /** @return the valid samples of the rule that the reader rejects, with why; fails if the rule has no valid/ */
     private static List<String> rejected(String rule, Consumer<CborSpan> read) throws IOException {
         List<String> rejected = new ArrayList<>();
+        assertThat(CborDataset.rule("conway", rule).resolve("valid")).as("the valid samples of " + rule)
+                .isDirectory();
         for (String category : List.of("valid", "manual-valid")) {
-            Path directory = Path.of(System.getProperty("cbor.dataset"), "conway", rule, category);
+            Path directory = CborDataset.rule("conway", rule).resolve(category);
             if (!Files.isDirectory(directory))
                 continue;
             List<Path> samples;

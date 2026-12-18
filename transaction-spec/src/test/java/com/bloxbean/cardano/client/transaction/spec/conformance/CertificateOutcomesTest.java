@@ -162,10 +162,9 @@ class CertificateOutcomesTest {
 
     private static List<String> outcomes() throws IOException, NoSuchAlgorithmException {
         List<String> lines = new ArrayList<>();
-        Path conway = Path.of(System.getProperty("cbor.dataset")).resolve("conway");
         for (var rule : RULES.entrySet()) {
             List<Path> categories;
-            try (Stream<Path> directories = Files.list(conway.resolve(rule.getKey()))) {
+            try (Stream<Path> directories = Files.list(CborDataset.rule("conway", rule.getKey()))) {
                 categories = directories.filter(Files::isDirectory).sorted().collect(Collectors.toList());
             }
             for (Path category : categories) {
@@ -211,7 +210,7 @@ class CertificateOutcomesTest {
             "maxEndorserBlockReferencesSize", "maxEndorserBlockTxsSize", "maxEndorserBlockExUnits",
             "maxRefScriptSizePerEndorserBlock", "perasMinCandidateBlockAge", "perasHealingFactor", "perasCertBoost",
             "perasTargetCommitteeSize", "perasBootstrapRound", "perasQuorumThresholdSafetyMargin",
-            "refInputsCostPerMultiAssetPolicy", "refInputsCostPerDatumByte");
+            "refInputsCostPerMultiAssetByte", "refInputsCostPerDatumByte");
 
     /** The whole model by reflection, as most certificates define no {@code equals}. Sets are sorted. */
     static String describe(Object value) {

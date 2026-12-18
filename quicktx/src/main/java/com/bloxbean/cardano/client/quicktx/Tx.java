@@ -289,7 +289,13 @@ public class Tx extends AbstractTx<Tx> {
     }
 
     /**
-     * Register stake address
+     * Register stake address. The key deposit is paid by the deposit payer (the sender by default).
+     * <p>
+     * From protocol version 12 (Dijkstra) the certificate is {@code RegCert} instead of {@code StakeRegistration}.
+     * {@code RegCert} needs the stake key's signature: add {@code withSigner(SignerProviders.stakeKeySignerFrom(account))}.
+     * Its deposit is the current {@code keyDeposit}. On a network that reaches Dijkstra by configuration at an earlier
+     * protocol version, set {@code withSerializationEra(Era.Dijkstra)}. For a script stake credential use
+     * {@link #registerStakeAddress(String, PlutusData)}.
      *
      * @param address address to register. Address should have delegation credential. So it should be a base address or stake address.
      * @return Tx
@@ -307,7 +313,7 @@ public class Tx extends AbstractTx<Tx> {
     }
 
     /**
-     * Register stake address
+     * Register stake address. See {@link #registerStakeAddress(String)}.
      *
      * @param address address to register. Address should have delegation credential. So it should be a base address or stake address.
      * @return Tx
@@ -320,58 +326,82 @@ public class Tx extends AbstractTx<Tx> {
 
     /**
      * De-register stake address. The key deposit will be refunded to the change address or fee payer if change address is not specified
+     * <p>
+     * From protocol version 12 (Dijkstra) the certificate is {@code UnregCert} instead of {@code StakeDeregistration}.
+     * On a network that reaches Dijkstra by configuration at an earlier protocol version, set
+     * {@code withSerializationEra(Era.Dijkstra)}.
+     * <p>
+     * The default refund assumes the current {@code keyDeposit} equals the deposit paid at registration.
+     * If it has changed, use {@link #deregisterStakeAddress(String, BigInteger)} to supply the recorded amount.
      *
      * @param address address to de-register. Address should have delegation credential. So it should be a base address or stake address.
      * @return Tx
      */
     public Tx deregisterStakeAddress(@NonNull String address) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent.deregister(address));
-        return this;
+        return deregisterStakeAddress(address, null, null, null);
     }
 
     /**
-     * De-register stake address. The key deposit will be refunded to the change address or fee payer if change address is not specified
+     * Deregister a stake credential and refund the deposit paid at registration.
+     * QuickTx uses this amount to balance the transaction and, from Dijkstra, in the {@code UnregCert}.
+     *
+     * @param address base or stake address
+     * @param refundAmount deposit paid at registration in lovelace
+     * @return Tx
+     */
+    public Tx deregisterStakeAddress(@NonNull String address, @NonNull BigInteger refundAmount) {
+        return deregisterStakeAddress(address, null, null, refundAmount);
+    }
+
+    /**
+     * Deregister a stake credential and send its recorded deposit to a specific address.
+     *
+     * @param address base or stake address
+     * @param refundAddr refund address
+     * @param refundAmount deposit paid at registration in lovelace
+     * @return Tx
+     */
+    public Tx deregisterStakeAddress(@NonNull String address, @NonNull String refundAddr, @NonNull BigInteger refundAmount) {
+        return deregisterStakeAddress(address, null, refundAddr, refundAmount);
+    }
+
+    /**
+     * De-register stake address. The key deposit will be refunded to the change address or fee payer if change address is not specified.
+     * See {@link #deregisterStakeAddress(String)}.
      *
      * @param address address to de-register. Address should have delegation credential. So it should be a base address or stake address.
      * @return Tx
      */
     public Tx deregisterStakeAddress(@NonNull Address address) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent.deregister(address.toBech32()));
-        return this;
+        return deregisterStakeAddress(address.toBech32());
     }
 
     public Tx deregisterStakeAddress(@NonNull Wallet wallet) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent.deregister(wallet.getStakeAddress()));
-        return this;
+        return deregisterStakeAddress(wallet.getStakeAddress());
     }
 
     /**
      * De-register stake address. The key deposit will be refunded to the refund address.
+     * See {@link #deregisterStakeAddress(String)}.
      *
      * @param address    address to de-register. Address should have delegation credential. So it should be a base address or stake address.
      * @param refundAddr refund address
      * @return T
      */
     public Tx deregisterStakeAddress(@NonNull String address, @NonNull String refundAddr) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent.deregister(address, refundAddr));
-        return this;
+        return deregisterStakeAddress(address, null, refundAddr, null);
     }
 
     /**
      * De-register stake address. The key deposit will be refunded to the refund address.
+     * See {@link #deregisterStakeAddress(String)}.
      *
      * @param address    address to de-register. Address should have delegation credential. So it should be a base address or stake address.
      * @param refundAddr refund address
      * @return T
      */
     public Tx deregisterStakeAddress(@NonNull Address address, @NonNull String refundAddr) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent.deregister(address.toBech32(), refundAddr));
-        return this;
+        return deregisterStakeAddress(address.toBech32(), refundAddr);
     }
 
     /**
@@ -1217,6 +1247,37 @@ public class Tx extends AbstractTx<Tx> {
     // --- Script-Protected Stake Operations (with redeemer) ---
 
     /**
+     * Register stake address with redeemer (for script-protected stake addresses). The certificate is {@code RegCert}
+     * (tag 7), carrying the key deposit, as it is the registration a script credential witnesses. Attach the
+     * certificate validator with {@link #attachCertificateValidator(PlutusScript)} or use a reference script.
+     *
+     * @param address  address to register
+     * @param redeemer redeemer
+     * @return Tx
+     */
+    public Tx registerStakeAddress(@NonNull String address, @NonNull PlutusData redeemer) {
+        if (intentions == null) intentions = new ArrayList<>();
+        intentions.add(StakeRegistrationIntent
+                .register(address)
+                .toBuilder()
+                .redeemer(redeemer)
+                .build());
+        return this;
+    }
+
+    /**
+     * Register stake address with redeemer (for script-protected stake addresses).
+     * See {@link #registerStakeAddress(String, PlutusData)}.
+     *
+     * @param address  address to register
+     * @param redeemer redeemer
+     * @return Tx
+     */
+    public Tx registerStakeAddress(@NonNull Address address, @NonNull PlutusData redeemer) {
+        return registerStakeAddress(address.toBech32(), redeemer);
+    }
+
+    /**
      * De-register stake address with redeemer (for script-protected stake addresses).
      *
      * @param address  address to de-register
@@ -1224,13 +1285,7 @@ public class Tx extends AbstractTx<Tx> {
      * @return Tx
      */
     public Tx deregisterStakeAddress(@NonNull String address, PlutusData redeemer) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent
-                .deregister(address)
-                .toBuilder()
-                .redeemer(redeemer)
-                .build());
-        return this;
+        return deregisterStakeAddress(address, redeemer, null, null);
     }
 
     /**
@@ -1241,13 +1296,7 @@ public class Tx extends AbstractTx<Tx> {
      * @return Tx
      */
     public Tx deregisterStakeAddress(@NonNull Address address, PlutusData redeemer) {
-        if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent
-                .deregister(address.toBech32())
-                .toBuilder()
-                .redeemer(redeemer)
-                .build());
-        return this;
+        return deregisterStakeAddress(address.toBech32(), redeemer);
     }
 
     /**
@@ -1259,10 +1308,25 @@ public class Tx extends AbstractTx<Tx> {
      * @return Tx
      */
     public Tx deregisterStakeAddress(@NonNull String address, PlutusData redeemer, String refundAddr) {
+        return deregisterStakeAddress(address, redeemer, refundAddr, null);
+    }
+
+    /**
+     * Deregister a stake credential with an optional script redeemer and recorded deposit.
+     *
+     * @param address base or stake address
+     * @param redeemer script redeemer, or null for a key credential
+     * @param refundAddr refund address, or null to use the sender
+     * @param refundAmount deposit paid at registration in lovelace, or null to use the current key deposit
+     * @return Tx
+     */
+    public Tx deregisterStakeAddress(@NonNull String address, PlutusData redeemer, String refundAddr,
+                                     BigInteger refundAmount) {
         if (intentions == null) intentions = new ArrayList<>();
-        intentions.add(StakeDeregistrationIntent
-                .deregister(address, refundAddr)
-                .toBuilder()
+        intentions.add(StakeDeregistrationIntent.builder()
+                .stakeAddress(address)
+                .refundAddress(refundAddr)
+                .refundAmount(refundAmount)
                 .redeemer(redeemer)
                 .build());
         return this;

@@ -5,8 +5,17 @@ import com.bloxbean.cardano.client.api.exception.ApiException;
 import com.bloxbean.cardano.client.api.model.ProtocolParams;
 import com.bloxbean.cardano.client.api.UtxoSupplier;
 import com.bloxbean.cardano.client.function.TxBuilderContext;
+import com.bloxbean.cardano.client.exception.CborSerializationException;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV1Script;
-import com.bloxbean.cardano.client.transaction.spec.*;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV4Script;
+import com.bloxbean.cardano.client.spec.Era;
+import com.bloxbean.cardano.client.transaction.spec.Asset;
+import com.bloxbean.cardano.client.transaction.spec.MultiAsset;
+import com.bloxbean.cardano.client.transaction.spec.Policy;
+import com.bloxbean.cardano.client.transaction.spec.Transaction;
+import com.bloxbean.cardano.client.transaction.spec.TransactionInput;
+import com.bloxbean.cardano.client.transaction.spec.TransactionOutput;
+import com.bloxbean.cardano.client.transaction.spec.Value;
 import com.bloxbean.cardano.client.api.util.PolicyUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +31,7 @@ import java.math.BigInteger;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -38,6 +48,27 @@ class MintCreatorsTest extends BaseTest {
 
         protocolParamJsonFile = "protocol-params.json";
         protocolParams = (ProtocolParams) loadObjectFromJson("protocol-parameters", ProtocolParams.class);
+    }
+
+    @Test
+    void v4PolicyCanAlsoBeIncludedInDijkstraAuxiliaryData() throws Exception {
+        PlutusV4Script policy = new PlutusV4Script();
+        policy.setCborHex("46450102002499");
+        MultiAsset mint = new MultiAsset(policy.getPolicyId(), List.of(new Asset("token", BigInteger.ONE)));
+        Transaction transaction = new Transaction();
+
+        MintCreators.mintCreator(policy, mint, true).apply(null, transaction);
+        MintCreators.mintCreator(policy, mint, true).apply(null, transaction);
+        PlutusV4Script otherPolicy = new PlutusV4Script();
+        otherPolicy.setCborHex("46450102002498");
+        MultiAsset otherMint = new MultiAsset(otherPolicy.getPolicyId(), mint.getAssets());
+        MintCreators.mintCreator(otherPolicy, otherMint, true).apply(null, transaction);
+
+        assertThat(transaction.getWitnessSet().getPlutusV4Scripts()).containsExactly(policy, otherPolicy);
+        assertThat(transaction.getAuxiliaryData().getPlutusV4Scripts()).containsExactly(policy, otherPolicy);
+        assertThat(transaction.getAuxiliaryData().serialize(Era.Dijkstra)).isNotNull();
+        assertThatThrownBy(() -> transaction.getAuxiliaryData().serialize(Era.Conway))
+                .isInstanceOf(CborSerializationException.class).hasMessageContaining("Dijkstra");
     }
 
     @Test

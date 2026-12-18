@@ -336,13 +336,27 @@ public final class RawTx {
 
     byte[] assemble() {
         ByteArrayOutputStream out = new ByteArrayOutputStream(body.length() + witnessSet.length() + 16);
-        out.write(validityFlag ? 0x84 : 0x83);
+        writeTo(out, validityFlag ? AUX_POSITION : -1);
+        return out.toByteArray();
+    }
+
+    // Dijkstra's block form always carries the flag and places it after the auxiliary data.
+    void writeForBlock(ByteArrayOutputStream out) {
+        writeTo(out, FLAG_LAST);
+    }
+
+    private void writeTo(ByteArrayOutputStream out, int flagPosition) {
+        out.write(flagPosition < 0 ? 0x83 : 0x84);
         out.writeBytes(body.bytes());
         out.writeBytes(witnessSet.bytes());
-        if (validityFlag)
+        if (flagPosition == AUX_POSITION)
             out.write(valid ? 0xf5 : 0xf4);
-        out.writeBytes(auxData != null ? auxData.bytes() : new byte[]{(byte) 0xf6});
-        return out.toByteArray();
+        if (auxData == null)
+            out.write(0xf6);
+        else
+            out.writeBytes(auxData.bytes());
+        if (flagPosition == FLAG_LAST)
+            out.write(valid ? 0xf5 : 0xf4);
     }
 
     public CborSpan body() {

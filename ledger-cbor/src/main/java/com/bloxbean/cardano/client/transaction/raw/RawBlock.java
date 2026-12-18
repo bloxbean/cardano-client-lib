@@ -370,11 +370,11 @@ public final class RawBlock {
                 auxiliaryDataSet.bytes()));
         if (invalidTransactions != null)
             parts.add(invalidTransactions.bytes());
-        return bodyHash(parts);
+        return parallelBodyHash(parts);
     }
 
-    // The block body hash of the encoded body parts, in block order (shared with RawBlockBody).
-    static byte[] bodyHash(List<byte[]> parts) {
+    // Parallel layouts commit to the hashes of the encoded parts in block order.
+    static byte[] parallelBodyHash(List<byte[]> parts) {
         ByteArrayOutputStream hashes = new ByteArrayOutputStream(32 * parts.size());
         for (byte[] part : parts)
             hashes.writeBytes(Blake2bUtil.blake2bHash256(part));

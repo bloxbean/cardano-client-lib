@@ -106,9 +106,7 @@ public class ReferenceScriptUtil {
             switch (type) {
                 case 0:
                     return NativeScript.deserializeScriptRef(scriptRefBytes);
-                case 1:
-                case 2:
-                case 3:
+                case 1, 2, 3, 4:
                     return PlutusScript.deserializeScriptRef(scriptRefBytes);
                 default:
                     throw new CborRuntimeException("Invalid script type : " + type);
