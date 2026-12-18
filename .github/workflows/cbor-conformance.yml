@@ -58,7 +58,7 @@ jobs:
       - name: Fail if a gate was skipped
         run: |
           set -euo pipefail
-          grep -q 'tests="4" skipped="0" failures="0" errors="0"' \
+          grep -q 'tests="5" skipped="0" failures="0" errors="0"' \
             ledger-cbor-conformance/build/test-results/test/TEST-*ConwayOutcomesGateTest.xml
           grep -q 'tests="4" skipped="0" failures="0" errors="0"' \
             transaction-spec/build/test-results/test/TEST-*CborCorpusConformanceTest.xml

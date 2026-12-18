@@ -764,6 +764,12 @@ chain-sync envelope names; a header read with no era, and `p.block`'s, are read 
   - Set-item equality reduces a rational as Haskell keeps it (F4): bignum and negative parts, through
     `reducedWithinWord64`, so two proposals or pool registrations differing only in how a rational is written are
     `DUPLICATE_ITEM`. Yano's `79ef92b4`, with the bounded reduction of r6.
+  - The gate compares CCL with cardano-node (`ConwayOutcomesGateTest.matchesCardanoNodesReport`, the guard is now
+    `tests="5"`): the pin holds the report the node-diversity site scores cardano-node with,
+    `dataset/reports/conway/haskell-latest.json` (`048b78d2`, every sample passes). CCL passes or fails each sample as
+    it does, except on the 65 reviewed divergences of `cardano-node-divergences-a5ce5c28.txt`; a new difference, or one
+    that is gone, fails. The site's own repository (pragma-org/node-diversity-conformance `3b43c2a9`, Yano's pin) holds
+    no samples: its scenario names the dataset.
   - Yano's `06e42570`: a URL or a non-empty collection is checked at its entry, so a rejection names the record and key;
     `check` lists those types (J9). Reason codes unchanged. Yano's `54fefd31` (one decoder version) and `70ed6ace`
     (Byron address) are not taken: the first is against this ADR's per-era `forEra`, the second is not needed here (`ByronAddress`

@@ -1,13 +1,20 @@
 package com.bloxbean.cardano.client.ledger.conformance;
 
 import com.bloxbean.cardano.client.transaction.raw.LedgerDecodingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,6 +57,48 @@ class ConwayOutcomesGateTest {
         List<String> differences = CborConformance.differences(CborConformance.expectedOutcomes(), lines);
         assertThat(differences).as("outcomes that differ from the pinned file (the run's file is in "
                 + "build/cbor-conformance/)").isEmpty();
+    }
+
+    /**
+     * cardano-node's report, the one the node-diversity site scores cardano-node with, is in the pinned checkout
+     * ({@code dataset/reports/conway/haskell-latest.json}). CCL passes or fails each sample as Haskell does, except on
+     * the reviewed divergences of {@code cardano-node-divergences-<pin>.txt}; any other difference, or a divergence that
+     * is gone, fails, so a change to CCL or a dataset bump that moves CCL away from Haskell, or closer, is seen.
+     */
+    @Test
+    void matchesCardanoNodesReport() throws IOException {
+        JsonNode report = new ObjectMapper().readTree(Path.of(System.getProperty("cbor.dataset"))
+                .resolve("reports/conway/haskell-latest.json").toFile());
+        assertThat(report.path("implementation_commit").asText()).isEqualTo(CARDANO_NODE_LEDGER);
+        JsonNode results = report.path("results");
+
+        List<SampleOutcome> all = outcomes();
+        assertThat(all.stream().map(SampleOutcome::path).collect(Collectors.toSet()))
+                .as("the report and the dataset have the same samples")
+                .isEqualTo(iterate(results.fieldNames()));
+        Set<String> divergences = all.stream()
+                .filter(o -> o.passes() != results.path(o.path()).booleanValue()) // a failure is a message
+                .map(SampleOutcome::path).collect(Collectors.toCollection(TreeSet::new));
+        assertThat(divergences).as("samples where CCL and cardano-node differ").isEqualTo(reviewedDivergences());
+    }
+
+    /** cardano-ledger of cardano-node 11.1.3, which made the pin's Conway samples and its Conway report. */
+    private static final String CARDANO_NODE_LEDGER = "048b78d2807ce9644dbe483c605625824f6be88f";
+
+    private static Set<String> reviewedDivergences() throws IOException {
+        String name = "cardano-node-divergences-" + CborConformance.DATASET_REVISION.substring(0, 8) + ".txt";
+        try (InputStream in = ConwayOutcomesGateTest.class.getResourceAsStream(name)) {
+            assertThat(in).as(name).isNotNull();
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8).lines()
+                    .filter(l -> !l.isBlank() && !l.startsWith("#"))
+                    .collect(Collectors.toCollection(TreeSet::new));
+        }
+    }
+
+    private static Set<String> iterate(Iterator<String> names) {
+        Set<String> set = new TreeSet<>();
+        names.forEachRemaining(set::add);
+        return set;
     }
 
     @Test
