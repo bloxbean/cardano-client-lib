@@ -781,6 +781,13 @@ chain-sync envelope names; a header read with no era, and `p.block`'s, are read 
   - Known gap (#779): `RecD` reads an indefinite header's break before the fields, so the node takes
     `9f ff <fields>` (not one CBOR item) for every `RecD` record below version 12; the policy refuses it
     (`HaskellPolicyTest.auxiliaryDataIsARecDRecord`). The dataset has no such sample.
+  - The Byron address with a wide head (`address/manual-valid/byron-payload-array-with-a-wide-head`): the dataset's
+    `address` rule is Haskell's `Addr` (`mkRule @Addr`), written back as a decoded address is (`serialiseAddr`):
+    every head short and the CRC computed again. `ByronAddress.getCanonicalBytes` writes it so, and the harness's
+    `address` model compares it. A transaction output keeps its address as read, as the ledger's does
+    (`fromCborBothAddr`, `UnsafeCompactAddr`), so no transaction's bytes change (`TransactionOutputTest`). The
+    outcomes file changes on that one line, from `A D X` to `A D M`: 50,580 of 50,644 pass, 64 misses, 64 reviewed
+    divergences from cardano-node.
   - Yano's `06e42570`: a URL or a non-empty collection is checked at its entry, so a rejection names the record and key;
     `check` lists those types (J9). Reason codes unchanged. Yano's `54fefd31` (one decoder version) and `70ed6ace`
     (Byron address) are not taken: the first is against this ADR's per-era `forEra`, the second is not needed here (`ByronAddress`

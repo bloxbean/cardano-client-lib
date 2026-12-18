@@ -112,6 +112,52 @@ class ByronAddressTest {
         assertThat(byronAddress.getProtocolMagic()).hasValue(1);
     }
 
+    /** Every address read in canonical form, as a wallet writes it, is written back as read. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "DdzFFzCqrhszg6cqZvDhEwUX7cZyNzdycAVpm4Uo2vjKMgTLrVqiVKi3MBt2tFAtDe7NkptK6TAhVkiYzhavmKV5hE79CWwJnPCJTREK",
+            "Ae2tdPwUPEZ3MHKkpT5Bpj549vrRH7nBqYjNXnCV8G2Bc2YxNcGHEa8ykDp"
+    })
+    void aCanonicalAddressIsWrittenBackAsRead(String base58) {
+        ByronAddress address = new ByronAddress(base58);
+
+        assertThat(address.getCanonicalBytes()).isEqualTo(address.getBytes());
+    }
+
+    @Test
+    void attributesAreWrittenBackInKeyOrderWithTheUnknownOnesAsRead() {
+        byte[] bytes = envelope("83" + ROOT_ITEM + "a4" + "01" + bstr("41aa") + "02" + bstr("01") + "03" + bstr("ffff")
+                + "18ff" + bstr("") + "00");
+
+        assertThat(new ByronAddress(bytes).getCanonicalBytes()).isEqualTo(bytes);
+    }
+
+    /**
+     * cardano-cbor-dataset's {@code address/manual-valid/byron-payload-array-with-a-wide-head} and its expected
+     * re-encoding: the ledger writes the payload array's head short and computes the CRC again over that payload.
+     */
+    @Test
+    void aWideHeadIsWrittenShortWithANewCrc() {
+        String input = "582c82d81858229803581c" + "11".repeat(28) + "a0001a21b3cd0d";
+        String expected = "582b82d818582183581c" + "11".repeat(28) + "a0001a4e47c474";
+        ByronAddress address = new ByronAddress(HexUtil.decodeHexString(input.substring(4)));
+
+        assertThat(HexUtil.encodeHexString(address.getBytes())).isEqualTo(input.substring(4));
+        assertThat(HexUtil.encodeHexString(address.getCanonicalBytes())).isEqualTo(expected.substring(4));
+    }
+
+    @Test
+    void everyWideHeadIsWrittenShort() {
+        String payload = "9803" + "59001c" + ROOT + "b801" + "1802" + "5801" + "01" + "00";
+        String address = "82" + "d90018" + "59" + String.format("%04x", payload.length() / 2) + payload
+                + "1b00000000" + String.format("%08x", crc(payload));
+
+        byte[] canonical = new ByronAddress(HexUtil.decodeHexString(address)).getCanonicalBytes();
+
+        assertThat(canonical).isEqualTo(envelope("83" + ROOT_ITEM + "a1" + "02" + bstr("01") + "00"));
+        assertThat(new ByronAddress(canonical).getCanonicalBytes()).isEqualTo(canonical);
+    }
+
     @Test
     void bytesRoundTrip() {
         String base58 = "DdzFFzCqrhszg6cqZvDhEwUX7cZyNzdycAVpm4Uo2vjKMgTLrVqiVKi3MBt2tFAtDe7NkptK6TAhVkiYzhavmKV5hE79CWwJnPCJTREK";

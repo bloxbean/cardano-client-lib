@@ -83,6 +83,21 @@ public class ByronAddress {
         return bytes;
     }
 
+    /**
+     * Get the address as the Byron ledger writes it back after decoding it ({@code ToCBOR Address}): every CBOR head in
+     * its shortest form, the attributes in ascending key order, and the CRC32 computed over that payload.
+     * <p>
+     * For an address read in its canonical form, as every address a wallet or this library builds is, this equals
+     * {@link #getBytes()}. An address read with wider heads than needed (which the ledger accepts) is written back in a
+     * different, equivalent form with a different CRC. {@link #getBytes()} keeps the bytes as read, which a transaction
+     * output must keep: its bytes are hashed, and the ledger stores an output's address as read.
+     *
+     * @return the canonical bytes of the address
+     */
+    public byte[] getCanonicalBytes() {
+        return ByronAddressEncoder.encode(root, derivationPath, protocolMagic, unknownAttributes, byronType);
+    }
+
     public String toBase58() {
         return address;
     }

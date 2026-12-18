@@ -102,4 +102,24 @@ class TransactionOutputTest {
         assertThat(serHex).isEqualTo("a300581d60dda6418e764ac770244dad9766ea8896dd4dec491aeb1d51cc1a2d0701821a47868c00a1581c0df4e527fb4ed572c6aca78a0e641701c70715261810fa6ee98db9efa14a61737365745f6e616d651a0001e24003d8185182014e4d01000033222220051200120011");
     }
 
+
+    /**
+     * A Byron address with a wider head than needed (cardano-cbor-dataset's
+     * {@code byron-payload-array-with-a-wide-head}) stays as read in an output and in a transaction: their bytes are
+     * hashed, and the ledger keeps an output's address as read. Only {@code ByronAddress.getCanonicalBytes} writes it
+     * short.
+     */
+    @Test
+    void aByronAddressWithAWideHeadKeepsItsBytes() throws Exception {
+        String address = "582c82d81858229803581c" + "11".repeat(28) + "a0001a21b3cd0d";
+        String output = "82" + address + "1a000f4240";
+        String body = "a3" + "00d9010281825820" + "22".repeat(32) + "00" + "0181" + output + "021a0002a8b1";
+        String tx = "84" + body + "a0" + "f5" + "f6";
+
+        TransactionOutput txOutput = TransactionOutput.deserialize(CborDecoder.decode(HexUtil.decodeHexString(output)).get(0));
+        assertThat(HexUtil.encodeHexString(CborSerializationUtil.serialize(txOutput.serialize()))).isEqualTo(output);
+
+        Transaction transaction = Transaction.deserialize(HexUtil.decodeHexString(tx));
+        assertThat(HexUtil.encodeHexString(transaction.serialize())).isEqualTo(tx);
+    }
 }

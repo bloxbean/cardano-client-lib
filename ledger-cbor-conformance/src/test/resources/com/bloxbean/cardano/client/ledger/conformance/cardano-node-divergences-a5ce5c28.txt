@@ -6,10 +6,7 @@
 #   (Test/Cardano/Ledger/Alonzo/Binary/Annotator.hs, decodeRecordNamed), which takes them. The node reads auxiliary data
 #   in a transaction with the production Annotator decoder, a RecD record below decoder version 12
 #   (Alonzo/TxAuxData.hs:245-252), which refuses them, as CCL does: R:INDEFINITE_RECORD (ADR 0005 r7).
-# - The Byron address whose payload array has a wide head: CCL reads it, but its writer does not give the same bytes
-#   back (encoding X).
 # A difference not listed here fails ConwayOutcomesGateTest.matchesCardanoNodesReport.
-address/manual-valid/byron-payload-array-with-a-wide-head.input.cbor
 auxiliary-data-array/valid/00001-4e94a6ac3baa787d.input.cbor
 auxiliary-data-array/valid/00004-4cfd00bf702aceba.input.cbor
 auxiliary-data-array/valid/00008-24454bca4c097bb3.input.cbor
