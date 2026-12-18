@@ -142,11 +142,23 @@ class CborConformanceTest {
                 .isInstanceOf(IllegalStateException.class);
     }
 
+    /** cardano-cbor-dataset's {@code ruleDirectoryName}: each rule's samples are in its portable directory. */
+    @Test
+    void aRulesSamplesAreInItsPortableDirectory() {
+        assertThat(CborConformance.ruleDirectory("transaction_body")).isEqualTo("transaction-body");
+        assertThat(CborConformance.ruleDirectory("%constr<plutus_data>")).isEqualTo("constr-plutus-data");
+        assertThat(CborConformance.ruleDirectory("%multiasset<positive_coin>")).isEqualTo("multiasset-positive-coin");
+        assertThat(CborConformance.ruleDirectory("addr_keyhash")).isEqualTo("addr-keyhash");
+        assertThat(CborConformance.ruleDirectory("header")).isEqualTo("header");
+        assertThat(CborRule.conway().keySet().stream().map(CborConformance::ruleDirectory).distinct())
+                .hasSameSizeAs(CborRule.conway().keySet());
+    }
+
     @Test
     void thePinnedOutcomesFileIsForThePinnedRevision() {
         List<String> pinned = CborConformance.expectedOutcomes();
         assertThat(pinned.get(0)).contains(CborConformance.DATASET_REVISION);
-        assertThat(pinned.stream().filter(l -> !l.startsWith("#"))).hasSize(43_434);
+        assertThat(pinned.stream().filter(l -> !l.startsWith("#"))).hasSize(50_644);
     }
 
     @Test

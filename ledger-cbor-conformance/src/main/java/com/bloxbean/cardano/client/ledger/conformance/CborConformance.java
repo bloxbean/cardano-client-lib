@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,7 +36,7 @@ import java.util.stream.Stream;
 public final class CborConformance {
 
     /** The cardano-cbor-dataset revision the outcomes file was made for: CCL CI's {@code CBOR_DATASET_REVISION}. */
-    public static final String DATASET_REVISION = "4fd977b201f7426a2983161a702bb127c87973f7";
+    public static final String DATASET_REVISION = "a5ce5c28c8933ba85233d4989c0e3fe51a1d9d17";
 
     private static final String OUTCOMES_RESOURCE = "outcomes-" + DATASET_REVISION.substring(0, 8) + ".txt";
     private static final String INPUT = ".input.cbor";
@@ -62,22 +63,44 @@ public final class CborConformance {
      * Yano's report run {@link #run(Path)}, which does ({@link DatasetCheckout}).
      *
      * @param conway the dataset's {@code conway} directory
-     * @param rules  the rules, by name
+     * @param rules  the rules, by name; each rule's samples are in its {@link #ruleDirectory}
      * @return each sample's outcome, sorted by path
+     * @throws IllegalStateException if a sample's directory is no rule's, or two rules share a directory
      */
     public static List<SampleOutcome> run(Path conway, Map<String, CborRule> rules) {
+        Map<String, CborRule> byDirectory = new HashMap<>();
+        for (Map.Entry<String, CborRule> rule : rules.entrySet()) {
+            CborRule other = byDirectory.put(ruleDirectory(rule.getKey()), rule.getValue());
+            if (other != null) {
+                throw new IllegalStateException("two rules in the directory " + ruleDirectory(rule.getKey()));
+            }
+        }
         List<SampleOutcome> outcomes = new ArrayList<>();
         for (Path sample : samples(conway)) {
             String path = conway.relativize(sample).toString().replace('\\', '/');
             String[] parts = path.split("/");
-            CborRule rule = rules.get(parts[0]);
+            CborRule rule = byDirectory.get(parts[0]);
             if (rule == null) {
-                throw new IllegalStateException("the harness has no rule " + parts[0]);
+                throw new IllegalStateException("the harness has no rule for the directory " + parts[0]);
             }
             boolean valid = isValid(parts[1]);
             outcomes.add(evaluate(rule, path, valid, read(sample), valid ? read(expectedOf(sample)) : null));
         }
         return outcomes;
+    }
+
+    /**
+     * The dataset's directory of a rule: its name's runs of characters other than an ASCII letter, a digit, {@code -}
+     * or {@code .}, replaced by one {@code -}, with none at either end ({@code ruleDirectoryName},
+     * cardano-cbor-dataset app/Generation/SampleType.hs:105-111, from {@code f7833369}). So {@code transaction_body}
+     * is in {@code transaction-body}, and {@code %constr<plutus_data>} in {@code constr-plutus-data}.
+     *
+     * @param rule a CDDL rule's name
+     * @return the directory of its samples
+     */
+    public static String ruleDirectory(String rule) {
+        return Arrays.stream(rule.split("[^A-Za-z0-9.\\-]+")).filter(part -> !part.isEmpty())
+                .collect(Collectors.joining("-"));
     }
 
     /**

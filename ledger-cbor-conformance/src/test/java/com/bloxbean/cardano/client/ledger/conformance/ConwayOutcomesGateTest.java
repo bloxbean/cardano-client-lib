@@ -1,5 +1,6 @@
 package com.bloxbean.cardano.client.ledger.conformance;
 
+import com.bloxbean.cardano.client.transaction.raw.LedgerDecodingException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
@@ -58,20 +59,27 @@ class ConwayOutcomesGateTest {
     }
 
     /**
-     * The migration baseline (ADR 0005 section 1.2, r5): what Yano reported at {@code de892d95} on CCL 0.8.0-pre8,
-     * changed only by J1's corrections. The pinned file holds it sample by sample; this says it in numbers.
+     * The baseline at the pin (ADR 0005 section 1.2, re-pinned to {@code a5ce5c28}): what Yano reported at
+     * {@code de892d95} on CCL 0.8.0-pre8, changed only by J1's corrections and Q4. The same 65 valid samples are
+     * missed: 64 indefinite Allegra auxiliary data arrays and one Byron address. The pin's Conway samples are made with
+     * the ledger of cardano-node 11.1.3, where a Praos header is a {@code RecD} record, so its indefinite-length
+     * headers and header bodies are invalid, and rejected. The pinned file holds it sample by sample; this says it in
+     * numbers.
      */
     @Test
     void theBaselineHolds() throws IOException {
         List<SampleOutcome> all = outcomes();
-        assertThat(all).hasSize(43_434);
-        assertThat(all.stream().filter(o -> !o.valid())).hasSize(31_842).allMatch(SampleOutcome::passes);
+        assertThat(all).hasSize(50_644);
+        assertThat(all.stream().filter(o -> !o.valid())).hasSize(39_052).allMatch(SampleOutcome::passes);
         List<String> misses = all.stream().filter(o -> !o.passes()).map(SampleOutcome::path)
                 .collect(Collectors.toList());
         assertThat(misses).hasSize(65);
-        assertThat(misses.stream().filter(p -> p.startsWith("auxiliary_data/valid/")
-                || p.startsWith("auxiliary_data_array/valid/"))).hasSize(64);
+        assertThat(misses.stream().filter(p -> p.startsWith("auxiliary-data/valid/")
+                || p.startsWith("auxiliary-data-array/valid/"))).hasSize(64);
         assertThat(misses).contains("address/manual-valid/byron-payload-array-with-a-wide-head.input.cbor");
         assertThat(all.stream().filter(o -> o.model() == SampleOutcome.Model.FAILED)).isEmpty();
+        assertThat(all.stream().filter(o -> o.path().matches("header(-body)?/manual-invalid/indefinite-.*")))
+                .hasSize(57).allMatch(o -> o.strict() == SampleOutcome.Strict.REJECTED
+                        && o.reason() == LedgerDecodingException.Reason.INDEFINITE_RECORD);
     }
 }

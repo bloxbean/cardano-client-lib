@@ -14,7 +14,7 @@ import java.util.Set;
  * A canonical re-encoding of a CBOR item, used as the equality key of decoded values: two encodings Haskell decodes
  * to equal values give the same key. Definite lengths, shortest heads, byte and text strings with their chunks
  * joined, map entries sorted by key, a tag-258 set's elements sorted (the tag dropped), and a tag-30 rational reduced
- * (Haskell keeps {@code BoundedRatio} normalised). An untagged set is sorted where the caller says one is.
+ * with its denominator positive (Haskell keeps {@code BoundedRatio} normalised). An untagged set is sorted where the caller says one is.
  */
 final class CborCanonical {
 
@@ -28,10 +28,6 @@ final class CborCanonical {
     private final Set<Integer> sets;
     private int pos;
     private int depth;
-
-    private CborCanonical(byte[] data, int pos) {
-        this(data, pos, Set.of());
-    }
 
     private CborCanonical(byte[] data, int pos, Set<Integer> sets) {
         this.data = data;
@@ -179,23 +175,27 @@ final class CborCanonical {
         return out.toByteArray();
     }
 
-    /** A {@code [numerator, denominator]} reduced by their greatest common divisor. */
+    /**
+     * A rational's {@code [numerator, denominator]} as Haskell keeps the value: {@code decodeRationalWithTag} reads
+     * both parts with {@code decodeInteger} (a bignum, or both parts negative, included) and keeps {@code n % d},
+     * reduced with the denominator positive ({@link BoundedFields#integer}, {@link BoundedFields#reducedWithinWord64}).
+     * So 1/2, 2/4, 1/2 in bignums and -1/-2 give one key, and a second set item differing only there is a duplicate.
+     * One that is not a ratio in {@code Word64}s, which the walk rejects anyway, is its array as it is.
+     */
     private byte[] rational() {
         int start = pos;
         List<byte[]> items = array();
-        if (items.size() == 2 && (items.get(0)[0] & 0xe0) == 0 && (items.get(1)[0] & 0xe0) == 0) {
-            BigInteger n = new CborCanonical(items.get(0), 0).argumentOf();
-            BigInteger d = new CborCanonical(items.get(1), 0).argumentOf();
-            BigInteger g = n.gcd(d);
-            if (g.signum() > 0) {
+        if (items.size() == 2) {
+            BigInteger[] ratio = ratio(items.get(0), items.get(1));
+            if (ratio != null) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 head(out, 4, BigInteger.TWO);
-                head(out, 0, n.divide(g));
-                head(out, 0, d.divide(g));
+                head(out, 0, ratio[0]);
+                head(out, 0, ratio[1]);
                 return out.toByteArray();
             }
         }
-        // Not a pair of unsigned integers: the array as it is, from its items already in canonical form. Reading it a
+        // Not a ratio of Word64s: the array as it is, from its items already in canonical form. Reading it a
         // second time would double the work at each tag 30 nested in it (exponential in the nesting).
         if (!sets.isEmpty() && sets.contains(start)) {
             items.sort(Arrays::compareUnsigned);
@@ -206,10 +206,15 @@ final class CborCanonical {
         return out.toByteArray();
     }
 
-    private BigInteger argumentOf() {
-        int head = peek();
-        pos++;
-        return argument(head & 0x1f);
+    /** @return the reduced ratio of two canonical integers, or null when they are not a ratio of Word64s */
+    private static BigInteger[] ratio(byte[] numerator, byte[] denominator) {
+        try {
+            BigInteger n = BoundedFields.integer(CborSpan.of(numerator));
+            BigInteger d = BoundedFields.integer(CborSpan.of(denominator));
+            return d.signum() == 0 ? null : BoundedFields.reducedWithinWord64(n, d);
+        } catch (RuntimeException notAnInteger) {
+            return null;
+        }
     }
 
     private byte[] sortedArray() {

@@ -61,7 +61,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * one that misses in a different way, so the list stays exact and can only shrink.
  *
  * <p>Runs only with {@code -PcborDataset=<dataset dir>}, as in CI's CBOR conformance job. The dataset is fetched at a
- * pinned commit, f8b238b4 ({@code CBOR_DATASET_REVISION} in CI), never copied here, because it has no licence. Rules
+ * pinned commit, a5ce5c28 ({@code CBOR_DATASET_REVISION} in CI, the samples of f8b238b4), never copied here. Rules
  * and misses are named by the rule's CDDL name, and samples are found under its directory name
  * ({@link CborDataset}).</p>
  *

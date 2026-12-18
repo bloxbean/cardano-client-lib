@@ -26,7 +26,7 @@ jobs:
     permissions:
       contents: read
     env:
-      CBOR_DATASET_REVISION: 4fd977b201f7426a2983161a702bb127c87973f7
+      CBOR_DATASET_REVISION: a5ce5c28c8933ba85233d4989c0e3fe51a1d9d17
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,7 +43,7 @@ jobs:
           distribution: 'temurin'
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
-      - name: Fetch the pinned dataset (not vendored, as it has no licence)
+      - name: Fetch the pinned dataset (not vendored)
         run: |
           git init -q "$RUNNER_TEMP/cbor-dataset"
           git -C "$RUNNER_TEMP/cbor-dataset" fetch -q --depth 1 \

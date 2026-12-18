@@ -43,9 +43,10 @@ import java.util.function.Supplier;
  * Dijkstra's (decoder version 12) arrive with ADR 0003 M7b.</p>
  *
  * <p>A type this class does not name has no rule: the reader's walk reads it. Its rules stand for a transaction at
- * Conway's decoder version and for a block header of any era, which no version below 12 changes. Every strict read is
- * stack-safe: the walk nests to the tables' fixed depth, and the recursive types (Plutus data, metadata, native
- * scripts) are checked without recursion.</p>
+ * Conway's decoder version and for a block header's fields in any era, which no version below 12 changes; a header's
+ * length follows its era ({@link #header(CborSpan, Era)}). Every strict read is stack-safe: the walk nests to the
+ * tables' fixed depth, and the recursive types (Plutus data, metadata, native scripts) are checked without
+ * recursion.</p>
  */
 public final class HaskellPolicy implements FormatPolicy {
 
@@ -75,6 +76,8 @@ public final class HaskellPolicy implements FormatPolicy {
     private static final int MAX_NETWORK_ID = 1;
     private static final int MAX_KEY_SHOWN = 9;
     private static final int MAJOR_ARRAY = 4;
+    /** The items of a Praos {@code header_body}, Babbage's and Conway's; a TPraos one, to Alonzo, has 15. */
+    private static final int PRAOS_HEADER_BODY_ITEMS = 10;
     private static final int MAJOR_MAP = 5;
     private static final long NO_TAG = -1;
     /** Conway's {@code PlutusPurpose}, spending to proposing (Conway/Scripts.hs:292-300). */
@@ -162,7 +165,7 @@ public final class HaskellPolicy implements FormatPolicy {
 
     /**
      * A bare block of this policy's era, as Haskell's block decoder reads one: its header, in the era's layout and with
-     * the header's rules ({@link #header(CborSpan)}), its containers, and each of its transactions as
+     * the header's rules ({@link #header(CborSpan, Era)}), its containers, and each of its transactions as
      * {@link #transaction} reads one.
      *
      * @param block a bare block, exactly one CBOR item
@@ -177,6 +180,7 @@ public final class HaskellPolicy implements FormatPolicy {
         }
         RawBlock view = strict(() -> RawBlock.of(block, Era.Conway));
         strict(() -> {
+            praosDefinite(view.header());
             RawHeader.walk(view.header(), Era.Conway, this);
             return RawHeader.of(view.header(), Era.Conway);
         });
@@ -188,17 +192,14 @@ public final class HaskellPolicy implements FormatPolicy {
     }
 
     /**
-     * Whether a block header decodes, in either layout. No decoder version below 12 changes a header's rules, so they
-     * are read at Conway's. A header and its body may be of either length: {@code decodeRecordNamed} at the dataset's
-     * cardano-ledger {@code 6176e413} (Praos/BlockHeader.hs:204-226), later than the {@code RecD} of {@code f649f975}.
-     * Which length deployed nodes read is ADR 0005 Q4.
+     * Whether a block header decodes, read as a Conway header: {@link #header(CborSpan, Era)} with no era.
      *
      * @param header a header as encoded, exactly one CBOR item
      * @return CCL's view of it
      * @throws LedgerDecodingException when Haskell would not decode it
      */
     public static RawHeader header(byte[] header) {
-        return header(StrictCbor.span(header));
+        return header(StrictCbor.span(header), null);
     }
 
     /**
@@ -209,10 +210,52 @@ public final class HaskellPolicy implements FormatPolicy {
      * @throws LedgerDecodingException when Haskell would not decode it
      */
     public static RawHeader header(CborSpan header) {
+        return header(header, null);
+    }
+
+    /**
+     * Whether a block header of an era decodes, in either layout to Conway's. No decoder version below 12 changes a
+     * header's field rules, so they are read at Conway's.
+     *
+     * <p>Its length is the era's rule. A Praos header, Babbage's and Conway's ({@code [header_body, body_signature]}
+     * with a 10-item body), is a {@code RecD} record in the ledger of the deployed node, cardano-node 11.1.3
+     * (cardano-ledger {@code 048b78d2}, Praos/BlockHeader.hs:203-232, which ouroboros-consensus 4.2 decodes headers
+     * with): the header and its body are definite-length. A TPraos header, Shelley's to Alonzo's (15 items), is
+     * {@code decodeRecordNamed}, of either length, in every ledger. Ledger PR #5948 ({@code 3b0a49bc},
+     * cardano-protocol 0.2) makes a Praos header and Dijkstra's Leios header {@code decodeRecordNamed} too; no released
+     * node has it, so the definite rule is Babbage's and Conway's alone (ADR 0005 Q4), and a Dijkstra header's length
+     * is left to Dijkstra's rules (ADR 0003 M7b), of either length as in that ledger.
+     *
+     * @param header a header as encoded
+     * @param era    the header's era, as a chain-sync envelope names it; null for a header read with no era, which is
+     *               read as a Conway header
+     * @return CCL's view of it
+     * @throws LedgerDecodingException when Haskell would not decode it
+     */
+    public static RawHeader header(CborSpan header, Era era) {
         return strict(() -> {
+            if (era == null || era.getValue() <= Era.Conway.getValue()) {
+                praosDefinite(header);
+            }
             RawHeader.walk(header, CONWAY);
             return RawHeader.of(header);
         });
+    }
+
+    /** A Praos header ({@link #PRAOS_HEADER_BODY_ITEMS} body items) and its body are {@code RecD} records. */
+    private static void praosDefinite(CborSpan header) {
+        if (StrictCbor.major(header) != MAJOR_ARRAY) {
+            return; // not a header: the walk says why
+        }
+        List<CborSpan> items = StrictCbor.array(header);
+        if (items.isEmpty() || StrictCbor.major(items.get(0)) != MAJOR_ARRAY) {
+            return;
+        }
+        CborSpan body = items.get(0);
+        if (StrictCbor.array(body).size() == PRAOS_HEADER_BODY_ITEMS) {
+            definite(header, "a Praos header is a RecD record");
+            definite(body, "a Praos header body is a RecD record");
+        }
     }
 
     /**
@@ -257,6 +300,7 @@ public final class HaskellPolicy implements FormatPolicy {
      */
     public void walk(FieldType type, CborSpan value) {
         strict(() -> {
+            checkField(type, value, null, null);
             check(type, value, Era.Conway);
             if (type.record() != null) {
                 type.record().walk(value, Era.Conway, this);
@@ -325,7 +369,14 @@ public final class HaskellPolicy implements FormatPolicy {
     }
 
     /**
-     * No unknown field, none outside its era, none repeated ({@code invalidField}, {@code decodeRecordSum},
+     * A transaction may leave out its validity flag, which is then {@code True}: Conway decodes a transaction with
+     * Alonzo's decoder, which peeks for a {@code TypeBool} and takes a list of 3 or 4 items (Alonzo/Tx.hs:538-553,
+     * {@code decodeRecordNamed "AlonzoTx"}, the same at {@code f649f975} and {@code 048b78d2}), as a node does a
+     * transaction submitted to its mempool. The reader's table gives that form to Shelley through Mary and from Dijkstra
+     * only, as it tells eras apart by it, so this policy, Conway's, takes it here. A block's transactions are
+     * segregated, so the form is a submitted transaction's alone.
+     *
+     * <p>No unknown field, none outside its era, none repeated ({@code invalidField}, {@code decodeRecordSum},
      * {@code decodeMapByKey}), but a redeemer's key: the map of redeemers keeps its last value ({@code Map.fromList},
      * Alonzo/TxWits.hs:566-573). A hard fork's major version is at most {@code succVersion (ProtVerHigh ConwayEra)}
      * ({@code decodeProtVer @ConwayEra}, BaseTypes.hs:253-263, Procedures.hs:938-940); a header's may be one more.
@@ -340,7 +391,7 @@ public final class HaskellPolicy implements FormatPolicy {
         if (field == null) {
             throw new LedgerDecodingException(Reason.UNKNOWN_FIELD, "unknown " + at(record, key, value));
         }
-        if (!field.validIn(era)) {
+        if (!field.validIn(era) && !RawTx.isWithoutFlag(record)) {
             throw new LedgerDecodingException(Reason.FIELD_NOT_IN_ERA, at(record, key, value) + " is not in " + era);
         }
         if (record.shape() == RecordSpec.Shape.BY_MAJOR_TYPE) {
@@ -349,11 +400,13 @@ public final class HaskellPolicy implements FormatPolicy {
                 throw new LedgerDecodingException(Reason.MAP_HEAD_WIDTH,
                         record + " at " + value.offset() + " is a map with an 8-byte head");
             }
+            checkField(field.type(), value, record, null);
             return;
         }
         if (occurrence > 0 && field.type() != FieldType.REDEEMER_VALUE) {
             throw new LedgerDecodingException(Reason.REPEATED_KEY, "repeated " + at(record, key, value));
         }
+        checkField(field.type(), value, record, key);
         if (field.record() != null && isSet(field.type())) {
             distinct(StrictCbor.set(value), field.record(), era);
         } else if (field.record() != null && hasRecordKeys(field.record())) {
@@ -463,9 +516,9 @@ public final class HaskellPolicy implements FormatPolicy {
                     throw new LedgerDecodingException(Reason.BYTES_SIZE, "asset name of " + found + " bytes");
                 }
             }
-            case INT64 -> int64(value);
+            case INT64 -> int64(value, "mint field");
             case NONZERO_INT64 -> {
-                if (int64(value).signum() == 0) {
+                if (int64(value, "mint field").signum() == 0) {
                     throw new LedgerDecodingException(Reason.ZERO, "MultiAsset cannot contain zeros");
                 }
             }
@@ -504,14 +557,19 @@ public final class HaskellPolicy implements FormatPolicy {
             // ExUnits' decNat: at most maxBound :: Int64
             case EX_UNIT -> StrictCbor.unsignedLong(value);
             case REWARD_ACCOUNT -> rewardAccount(value);
-            case URL -> BoundedFields.url(value, "ledger record");
             case DNS_NAME -> BoundedFields.dnsName(value);
             case UNIT_INTERVAL -> rational(value, true);
             case NONNEGATIVE_INTERVAL -> rational(value, false);
             case OPTIONAL_HASH28 -> sizedOrNull(value, KEY_HASH_LENGTH, "script hash");
-            case VOTE -> atMost(value, MAX_VOTE);
+            case VOTE -> {
+                long vote = StrictCbor.unsignedLong(value);
+                if (vote > MAX_VOTE) {
+                    throw new LedgerDecodingException(Reason.INTEGER_RANGE, "unknown vote " + vote + " at "
+                            + value.offset());
+                }
+            }
             case LANGUAGE -> atMost(value, MAX_LANGUAGE);
-            case COST_MODEL -> StrictCbor.array(value).forEach(HaskellPolicy::int64);
+            case COST_MODEL -> StrictCbor.array(value).forEach(cost -> int64(cost, "cost model"));
             case OPTIONAL_PORT -> {
                 if (!value.isNull() && StrictCbor.unsignedLong(value) > MAX_PORT) {
                     throw new LedgerDecodingException(Reason.INTEGER_RANGE, "relay port exceeds Word16");
@@ -521,11 +579,11 @@ public final class HaskellPolicy implements FormatPolicy {
             case OPTIONAL_IPV6 -> sizedOrNull(value, IPV6_LENGTH, "IPv6 address");
             case LIST, RELAY_LIST -> StrictCbor.array(value);
             case SET, CREDENTIAL_SET -> StrictCbor.set(value);
-            case NONEMPTY_LIST, NONEMPTY_SET -> nonEmpty(StrictCbor.set(value).isEmpty(), type.name());
-            case NONEMPTY_ARRAY -> nonEmpty(StrictCbor.array(value).isEmpty(), type.name());
-            case NONEMPTY_MAP -> nonEmpty(StrictCbor.map(value).isEmpty(), type.name());
             case KEY_HASH_SET -> keyHashes(value);
-            case NONEMPTY_CERTIFICATE_SET -> nonEmpty(StrictCbor.set(value).isEmpty(), "Certificates");
+            // checked by checkField, at the entry the walk reports before this value, or in walk(FieldType), so that a
+            // rejection names the field; the walk checks no key of these types
+            case URL, NONEMPTY_LIST, NONEMPTY_SET, NONEMPTY_CERTIFICATE_SET, NONEMPTY_ARRAY, NONEMPTY_MAP -> {
+            }
             default -> {
                 if (!NO_RULE.contains(type)) {
                     throw new IllegalStateException("no decoding rule for " + type + ": add one, or list it in NO_RULE");
@@ -576,10 +634,11 @@ public final class HaskellPolicy implements FormatPolicy {
      * {@code decodeIntegerBounded64} (Mary/Value.hs:310-335) and a cost model's {@code Int64}: an integer, not a
      * bignum, within {@code Int64}.
      */
-    private static BigInteger int64(CborSpan value) {
+    private static BigInteger int64(CborSpan value, String what) {
         BigInteger found = StrictCbor.integer(value);
         if (found.compareTo(MIN_INT64) < 0 || found.compareTo(MAX_INT64) > 0) {
-            throw new LedgerDecodingException(Reason.INTEGER_RANGE, "overflow when decoding mint field: " + found);
+            throw new LedgerDecodingException(Reason.INTEGER_RANGE,
+                    "overflow when decoding " + what + " at " + value.offset() + ": " + found);
         }
         return found;
     }
@@ -683,11 +742,36 @@ public final class HaskellPolicy implements FormatPolicy {
         }
     }
 
-    private static void nonEmpty(boolean empty, String field) {
-        if (empty) {
-            throw new LedgerDecodingException(Reason.EMPTY_COLLECTION,
-                    "'" + field + "' must be non-empty when supplied");
+    /**
+     * The rules of a type whose rejection names its field ({@link #field}): a {@code Url}'s, and a collection's that
+     * must not be empty. Checked where the walk reports the entry, so that the message names the record and key.
+     *
+     * @param record the record the value is in, or null for a value read alone
+     * @param key    its key in the record, or null
+     */
+    private static void checkField(FieldType type, CborSpan value, RecordSpec record, CborSpan key) {
+        boolean empty;
+        switch (type) {
+            case URL -> {
+                BoundedFields.url(value, () -> field(type, value, record, key));
+                return;
+            }
+            case NONEMPTY_LIST, NONEMPTY_SET, NONEMPTY_CERTIFICATE_SET -> empty = StrictCbor.set(value).isEmpty();
+            case NONEMPTY_ARRAY -> empty = StrictCbor.array(value).isEmpty();
+            case NONEMPTY_MAP -> empty = StrictCbor.map(value).isEmpty();
+            default -> {
+                return;
+            }
         }
+        if (empty) {
+            throw new LedgerDecodingException(Reason.EMPTY_COLLECTION, field(type, value, record, key) + ": the "
+                    + type + " at " + value.offset() + " must be non-empty when supplied");
+        }
+    }
+
+    /** @return the field a value is: the record and key it is under, or its type when it is read alone */
+    private static String field(FieldType type, CborSpan value, RecordSpec record, CborSpan key) {
+        return record == null ? type.name() : at(record, key, value);
     }
 
     /**

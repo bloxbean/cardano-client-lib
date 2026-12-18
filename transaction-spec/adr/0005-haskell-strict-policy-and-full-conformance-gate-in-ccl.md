@@ -1,9 +1,9 @@
 # ADR 0005: The Haskell-Strict Decoding Policy and the Full Conformance Gate in CCL
 
 **Status**: Accepted (r5; r6 records the implementation). Reviewer1 had no open findings on r5; the maintainer confirmed
-Q1 (a) and Q3 (a) on 2026-11-16. Q4 stays open. M1 and M2 are implemented in this PR (section 7.1); M4 in Yano #253, a
-draft stacked on Yano #244; M3 is the release
-**Date**: 2026-11-09; r5 2026-11-16; r6 2026-11-17
+Q1 (a) and Q3 (a) on 2026-11-16; Q4 is decided in r7 (2026-12-18). M1 and M2 are implemented in this PR (section 7.1);
+M4 in Yano #253, a draft stacked on Yano #244; M3 is the release
+**Date**: 2026-11-09; r5 2026-11-16; r6 2026-11-17; r7 2026-12-18
 **Risk**: High. The policy decides which transactions and block headers Yano accepts. A mistake made while moving it
 changes what a node admits.
 **Related**: ADR 0002 (D2, D9, D10); ADR 0003 (D1, D2, D6, D9, I1, I7, I9, I13, M7b, sections 7.1 and 9); Yano ADR-060
@@ -196,9 +196,10 @@ Out of scope:
 | CCL | `v0.8.0-pre8` (`561e1a2d`), which contains #748 (`6aa36c63`) and #753 (`f80c7547`). r1 to r4 measured at `feat/ledger-cbor` `d14956d1` |
 | Yano | Yano #244, `feat/ledger-cbor-reader` `de892d95` (the r5 baseline). r1 to r4 measured at `0b4eb61cd` |
 | Yaci | Yaci #244, `feat/ledger-cbor-reader` `32726dc5`, built from source for the r5 baseline |
-| cardano-cbor-dataset | `4fd977b201f7426a2983161a702bb127c87973f7`, CCL CI's `CBOR_DATASET_REVISION` and Yano's `corpora.env` |
+| cardano-cbor-dataset | `a5ce5c28c8933ba85233d4989c0e3fe51a1d9d17` from r7 (`4fd977b2` before), CCL CI's `CBOR_DATASET_REVISION` and Yano's `corpora.env`. Its samples are those of `f8b238b4`, the revision the node-diversity site's cardano-node report is for: rule directories in their portable names (`f7833369`), Conway made with the ledger of cardano-node 11.1.3 (`3240ee3c`), Dijkstra unchanged; it adds only a licence |
 | cardano-ledger | `f649f9751074d2ab3de033fc3912f29c9862c1f5`, the decoders `HaskellPolicy`'s Javadoc cites; ADR 0003 section 4 |
-| cardano-ledger, headers and languages | `6176e413`, the dataset's: headers of either length (`HaskellPolicy.header`), the cost-model language bound. The header question stays open (Q4) |
+| cardano-ledger, Conway samples and headers | `048b78d2`, the ledger of cardano-node 11.1.3 (`cardano-ledger-conway-1.23.0.0`: `f649f975` and an IPv4 byte-order fix), the dataset's for Conway from r7: a Praos header is a `RecD` record (Q4). The cost-model language bound is the same as at `6176e413` |
+| cardano-ledger, Dijkstra samples | `6176e413` (master, 2026-12-03), the dataset's for Dijkstra; ledger PR #5948 there makes Praos and Leios headers `decodeRecordNamed`, of either length |
 
 ## 5. Decisions
 
@@ -624,9 +625,15 @@ expectation and outcome, and rules for changed, removed and repaired samples. De
 on 2026-11-16. It is simple and is the rule this ADR exists for. Its cost is a CCL pre-release per dataset bump; (b)
 avoids that at the price of a second set of comparison rules.
 
-**Q4. Indefinite-length headers** (from ADR 0003 section 7.1, still open). `HaskellPolicy.header` accepts either
-length, as cardano-ledger `6176e413` reads them, while deployed nodes read headers definite-only. The move keeps that
-behaviour; the question moves to CCL with the policy.
+**Q4. Indefinite-length headers** (from ADR 0003 section 7.1). **Decided in r7: by era.** A Praos header, Babbage's
+and Conway's, and its body are definite-length: cardano-node 11.1.3 decodes headers with the ledger's `cardano-protocol`
+(ouroboros-consensus 4.2), where they are `RecD` records (`048b78d2`, Praos/BlockHeader.hs:203-232), and the dataset's
+Conway samples, regenerated with that ledger at `3240ee3c`, hold 57 indefinite-length headers and header bodies as
+invalid. A TPraos header, Shelley's to Alonzo's, is `decodeRecordNamed` in every ledger and stays of either length.
+Ledger PR #5948 (`3b0a49bc`, first in `cardano-protocol-0.2.0.0`, in no released node) makes the Praos and Leios
+headers `decodeRecordNamed`: a Dijkstra header's length is Dijkstra's rule, left to its policy (ADR 0003 M7b), and a
+node built on that ledger would need this rule revisited for Conway. `HaskellPolicy.header(span, era)` takes the era a
+chain-sync envelope names; a header read with no era, and `p.block`'s, are read as Conway's.
 
 ## 13. Related findings (out of scope)
 
@@ -739,3 +746,25 @@ behaviour; the question moves to CCL with the policy.
     gap (X12); section 7.1's depth note and differential count (X14, X15). Yano: a bignum part of a rational in a
     parameter update reaches the script context as the policy accepts it (X8); a decoding failure keeps the strict
     reason (X10).
+- **r7** (2026-12-18, responds to Reviewer1's review of `6c22f94a`, F1-F4; merges `master`):
+  - Dataset re-pin (F1): `a5ce5c28` (section 4), master's pin since #767 in content. The harness finds a rule's samples
+    in its portable directory (`CborConformance.ruleDirectory`, the dataset's `ruleDirectoryName`), so Yano's report
+    runs on the new layout too. The outcomes file is `outcomes-a5ce5c28.txt`: 50,579 of 50,644 samples pass, all
+    39,052 invalid samples rejected, no model gap, no error; the 65 misses are the same samples as before (the 64
+    Allegra auxiliary data arrays, the Byron address) and the same as Yano's report. Of the 18,125 samples the two pins
+    share, 115 change, each reviewed: 114 invalid header and header-body samples are now `R:INDEFINITE_RECORD`, where
+    Haskell's `RecD` fails first, and `[body, witnesses, false]` is `R:STRUCTURE` (Q4, F3).
+  - Q4 decided by era (F2): section 12. The 57 indefinite-length Praos headers and header bodies the new pin holds as
+    invalid are rejected; at `4fd977b2`, whose Conway samples were made with ledger master, the same rule rejects 57
+    samples labelled valid there.
+  - A transaction without its validity flag, `[body, witnesses, auxiliary data / null]`, is valid in Conway (F3):
+    Alonzo's decoder takes 3 items or 4 (Alonzo/Tx.hs:538-553). The reader's table keeps the form for Shelley to Mary
+    and Dijkstra, as it tells eras apart by it; the Conway policy takes it. A flag in the auxiliary data's place is
+    still rejected. Yano fixed the same on 2026-11-22 (`0ff38977`), after this PR's copy.
+  - Set-item equality reduces a rational as Haskell keeps it (F4): bignum and negative parts, through
+    `reducedWithinWord64`, so two proposals or pool registrations differing only in how a rational is written are
+    `DUPLICATE_ITEM`. Yano's `79ef92b4`, with the bounded reduction of r6.
+  - Yano's `06e42570`: a URL or a non-empty collection is checked at its entry, so a rejection names the record and key;
+    `check` lists those types (J9). Reason codes unchanged. Yano's `54fefd31` (one decoder version) and `70ed6ace`
+    (Byron address) are not taken: the first is against this ADR's per-era `forEra`, the second is not needed here (`ByronAddress`
+    is only decoded).

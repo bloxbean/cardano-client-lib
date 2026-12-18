@@ -196,15 +196,31 @@ class HaskellPolicyTest {
         return size < 256 ? "b8%02x".formatted(size) : "b9%04x".formatted(size);
     }
 
+    /**
+     * Alonzo's decoder, which Conway's is, takes a transaction without its validity flag as valid (Alonzo/Tx.hs:538-553):
+     * it peeks for a {@code TypeBool}, and the list has 3 items or 4. A flag in the auxiliary data's place is still
+     * refused, as is the flag last, a Dijkstra block's transaction.
+     */
     @Test
-    void aTransactionWithoutItsValidityFlag() {
-        bothReject(HexUtil.decodeHexString("83" + BODY + "a0" + "f6"), "pre_alonzo_transaction item at 1 is not in");
+    void aTransactionWithoutItsValidityFlagIsValid() {
+        for (String aux : new String[]{"f6", "a0", "d90103a0"}) {
+            byte[] tx = HexUtil.decodeHexString("83" + BODY + "a0" + aux);
+            assertThatCode(() -> RawTx.walk(tx, Era.Conway, HaskellPolicy.CONWAY)).doesNotThrowAnyException();
+            RawTx raw = HaskellPolicy.CONWAY.transaction(tx);
+            assertThat(raw.isValid()).isTrue();
+        }
+        assertThatCode(() -> HaskellPolicy.CONWAY.transaction(HexUtil.decodeHexString("9f" + BODY + "a0" + "f6" + "ff")))
+                .doesNotThrowAnyException();
+        assertThat(rejects(raw -> HaskellPolicy.CONWAY.transaction(raw), HexUtil.decodeHexString("83" + BODY + "a0"
+                + "f4"))).isTrue();
+        bothReject(HexUtil.decodeHexString("84" + BODY + "a0" + "f6" + "f5"), "block_transaction");
     }
 
     @Test
     void aCertificateIsWalkedInTheBody() {
         bothAccept("a4" + INPUTS + OUTPUTS + FEE + "0481" + "8200" + CRED, "a0");
-        bothReject("a4" + INPUTS + OUTPUTS + FEE + "0480", "a0", "Certificates");
+        bothReject("a4" + INPUTS + OUTPUTS + FEE + "0480", "a0",
+                "transaction_body key 04: the NONEMPTY_CERTIFICATE_SET at 45 must be non-empty when supplied");
         bothReject("a4" + INPUTS + OUTPUTS + FEE + "0482" + "8200" + CRED + "8200" + CRED, "a0",
                 "duplicate certificate at");
         bothReject("a4" + INPUTS + OUTPUTS + FEE + "0481" + "8200" + "8200" + "581b" + "11".repeat(27), "a0",
@@ -312,17 +328,65 @@ class HaskellPolicyTest {
                 + KES_SIGNATURE, "VRF result");
     }
 
-    /** {@code decodeRecordNamed} at cardano-ledger 6176e413, of which the dataset holds such headers as valid. */
+    private static final String FLAT_BODY = "8f" + "00" + "00" + "f6" + KEY + KEY + VRF + VRF + "00" + HASH32 + KEY
+            + "00" + "00" + SIGMA + "0200";
+
+    private static void decodesIn(Era era, String header) {
+        assertThatCode(() -> HaskellPolicy.header(CborSpan.of(HexUtil.decodeHexString(header)), era))
+                .doesNotThrowAnyException();
+    }
+
+    private static void refusesIn(Era era, String header, String reason) {
+        assertThatThrownBy(() -> HaskellPolicy.header(CborSpan.of(HexUtil.decodeHexString(header)), era))
+                .isInstanceOf(LedgerDecodingException.class).hasMessageContaining(reason)
+                .extracting(e -> ((LedgerDecodingException) e).reason())
+                .isEqualTo(LedgerDecodingException.Reason.INDEFINITE_RECORD);
+    }
+
+    /**
+     * A Praos header, Babbage's and Conway's, is a {@code RecD} record in the deployed node's ledger (cardano-node
+     * 11.1.3, cardano-ledger 048b78d2, Praos/BlockHeader.hs:203-232): the header and its body are definite (ADR 0005
+     * Q4). A header read with no era is read as Conway's.
+     */
     @Test
-    void aHeaderAndItsBodyMayBeOfEitherLength() {
-        decodes("9f" + BODY_10 + KES_SIGNATURE + "ff");
-        decodes("82" + "9f" + BODY_10.substring(2) + "ff" + KES_SIGNATURE);
+    void aPraosHeaderAndItsBodyAreDefinite() {
+        String indefiniteHeader = "9f" + BODY_10 + KES_SIGNATURE + "ff";
+        String indefiniteBody = "82" + "9f" + BODY_10.substring(2) + "ff" + KES_SIGNATURE;
+        for (Era era : new Era[]{null, Era.Babbage, Era.Conway}) {
+            decodesIn(era, "82" + BODY_10 + KES_SIGNATURE);
+            refusesIn(era, indefiniteHeader, "a Praos header is a RecD record");
+            refusesIn(era, indefiniteBody, "a Praos header body is a RecD record");
+        }
+        refuses(indefiniteHeader, "a Praos header is a RecD record");
+    }
+
+    /** A TPraos header, Shelley's to Alonzo's, is {@code decodeRecordNamed} in every ledger: of either length. */
+    @Test
+    void aTPraosHeaderAndItsBodyMayBeOfEitherLength() {
+        for (Era era : new Era[]{null, Era.Shelley, Era.Alonzo}) {
+            decodesIn(era, "82" + FLAT_BODY + KES_SIGNATURE);
+            decodesIn(era, "9f" + FLAT_BODY + KES_SIGNATURE + "ff");
+            decodesIn(era, "82" + "9f" + FLAT_BODY.substring(2) + "ff" + KES_SIGNATURE);
+        }
+    }
+
+    /**
+     * Conway's length rule is not Dijkstra's: a Dijkstra header is {@code decodeRecordNamed} in the ledger that has
+     * Dijkstra (cardano-ledger PR #5948), so its length is left to Dijkstra's rules (ADR 0003 M7b); its fields are
+     * still read.
+     */
+    @Test
+    void aDijkstraHeaderIsNotHeldToConwaysLengthRule() {
+        decodesIn(Era.Dijkstra, "9f" + BODY_10 + KES_SIGNATURE + "ff");
+        decodesIn(Era.Dijkstra, "82" + "9f" + BODY_10.substring(2) + "ff" + KES_SIGNATURE);
+        assertThatThrownBy(() -> HaskellPolicy.header(CborSpan.of(HexUtil.decodeHexString(
+                "82" + nestedBody("00", "40", VRF, "00", OPCERT, "820a00") + KES_SIGNATURE)), Era.Dijkstra))
+                .isInstanceOf(LedgerDecodingException.class).hasMessageContaining("hash of 0 bytes");
     }
 
     @Test
     void aHeaderHasTheLayoutItsBodyHas() {
-        decodes("82" + "8f" + "00" + "00" + "f6" + KEY + KEY + VRF + VRF + "00" + HASH32 + KEY + "00" + "00" + SIGMA
-                + "0200" + KES_SIGNATURE);
+        decodes("82" + FLAT_BODY + KES_SIGNATURE);
         refuses("82" + "89" + BODY_10.substring(2, BODY_10.length() - "820a00".length()) + KES_SIGNATURE, "15 or 10");
         refuses("82" + "8a" + "00".repeat(8) + "00" + "00" + KES_SIGNATURE, "");
     }
@@ -348,6 +412,46 @@ class HaskellPolicyTest {
         bothAccept("a4" + INPUTS + OUTPUTS + FEE + "0481" + pool + "81" + owner + "80" + "f6", "a0");
         bothReject("a4" + INPUTS + OUTPUTS + FEE + "0481" + pool + "82" + owner + owner + "80" + "f6", "a0",
                 "duplicate key hash");
+    }
+
+    /**
+     * A rational is the value {@code n % d} ({@code decodeRationalWithTag}, Plain.hs:159-168, {@code decodeInteger}
+     * then {@code %}): a margin written in bignums, or with a negative numerator and denominator, is the pool's own
+     * margin, so {@code decodeSetLikeEnforceNoDuplicates} finds the two registrations equal.
+     */
+    @Test
+    void twoPoolsDifferingOnlyInHowTheirMarginIsWrittenAreOne() {
+        String pool = "8a03" + HASH28 + HASH32 + "0000" + "%s" + ACCOUNT + "80" + "80" + "f6";
+        String certificates = "a4" + INPUTS + OUTPUTS + FEE + "0482";
+        bothReject(certificates + pool.formatted("d81e820102") + pool.formatted("d81e82c24101c24102"), "a0",
+                "duplicate certificate");
+        bothReject(certificates + pool.formatted("d81e820102") + pool.formatted("d81e822021"), "a0",
+                "duplicate certificate");
+        bothReject(certificates + pool.formatted("d81e820102") + pool.formatted("d81e820204"), "a0",
+                "duplicate certificate");
+        bothAccept(certificates + pool.formatted("d81e820102") + pool.formatted("d81e820103"), "a0");
+    }
+
+    @Test
+    void twoCommitteeUpdatesDifferingOnlyInHowTheirQuorumIsWrittenAreOne() {
+        String update = "8400" + ACCOUNT + "8504f6" + "80" + "a0" + "%s" + ANCHOR;
+        String proposals = "a4" + INPUTS + OUTPUTS + FEE + "1482";
+        bothReject(proposals + update.formatted("d81e820102") + update.formatted("d81e822021"), "a0",
+                "duplicate proposal_procedure");
+        bothReject(proposals + update.formatted("d81e820102") + update.formatted("d81e82c24101c24102"), "a0",
+                "duplicate proposal_procedure");
+        bothReject(proposals + update.formatted("d81e820102") + update.formatted("d81e82c2410102"), "a0",
+                "duplicate proposal_procedure");
+        bothAccept(proposals + update.formatted("d81e820102") + update.formatted("d81e820103"), "a0");
+    }
+
+    /** A huge bignum part is no ratio of Word64s: its own key, and the walk rejects it, without reducing it. */
+    @Test
+    void aRationalOutOfRangeIsItsOwnKeyAndRejected() {
+        String update = "8400" + ACCOUNT + "8504f6" + "80" + "a0" + "%s" + ANCHOR;
+        String proposals = "a4" + INPUTS + OUTPUTS + FEE + "1482";
+        String huge = "d81e82" + "c25a00100000" + "01".repeat(0x100000) + "01";
+        bothReject(proposals + update.formatted("d81e820102") + update.formatted(huge), "a0", "");
     }
 
     @Test
@@ -382,7 +486,7 @@ class HaskellPolicyTest {
                 "duplicate voter");
         bothReject(votes + "a1" + voter + "a2" + ACTION_ID + vote + "82" + "590020" + "22".repeat(32) + "00" + vote,
                 "a0", "duplicate gov_action_id");
-        bothReject(votes + "a1" + voter + "a1" + ACTION_ID + "8203f6", "a0", "exceeds 2");
+        bothReject(votes + "a1" + voter + "a1" + ACTION_ID + "8203f6", "a0", "unknown vote 3");
         bothReject(votes + "a1" + voter + "a0", "a0", "must be non-empty");
         bothReject(votes + "a1" + voter + "a1" + ACTION_ID + "9f00f6ff", "a0", "VOTING_PROCEDURE is a RecD record");
     }
