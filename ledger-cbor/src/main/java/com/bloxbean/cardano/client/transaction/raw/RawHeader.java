@@ -101,6 +101,16 @@ public final class RawHeader {
         layout.body.walk(body(span), era, policy);
     }
 
+    /**
+     * @param span a header as encoded
+     * @param era  an era
+     * @return the layout of the era with as many items as the header body has
+     * @throws CborRuntimeException if the header has no body, or its body has the items of no layout of the era
+     */
+    static HeaderLayout layoutIn(CborSpan span, Era era) {
+        return EraSpec.of(era).headerLayout(body(span));
+    }
+
     private static CborSpan body(CborSpan span) {
         List<CborSpan> items = RawItems.array(span, HEADER.name());
         if (items.isEmpty())

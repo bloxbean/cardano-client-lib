@@ -245,6 +245,14 @@ public final class RawTx {
                 FieldSpec.of(3, FieldType.BOOL, true, Era.Dijkstra, null)));
     }
 
+    /**
+     * @return whether a record is the table of a transaction without its validity flag, {@code [body, witness_set,
+     * auxiliary_data / null]}, which this table gives to Shelley through Mary and from Dijkstra
+     */
+    static boolean isWithoutFlag(RecordSpec record) {
+        return record == Forms.WITHOUT_FLAG;
+    }
+
     // The items of a transaction: [body, witnesses, aux / null], [body, witnesses, isValid, aux / null] or
     // [body, witnesses, aux / null, isValid].
     private static List<CborSpan> items(CborSpan tx) {

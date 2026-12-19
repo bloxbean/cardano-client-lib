@@ -117,9 +117,10 @@ class LedgerReaderConformanceTest {
      * The Dijkstra samples generated with cardano-ledger 6176e413 whose rule is unchanged at the pin, or provably
      * reaches no changed part, of every rule with a table or a typed reader: {@code
      * cbor-conformance/dijkstra-usable-valid.txt} names them (ADR 0003 D4a, I15). They are those of
-     * cardano-cbor-dataset {@code f8b238b4}, the gate's pin, whose Dijkstra samples equal those of {@code d4709b12},
-     * the r6 pin, under the portable directory names of f7833369; an earlier revision lacks some. Each is walked in
-     * Dijkstra with a policy that also checks every value's shape, and read with its typed reader if it has one.
+     * cardano-cbor-dataset {@code a5ce5c28}, the gate's pin (the samples of {@code f8b238b4}), whose Dijkstra samples
+     * equal those of {@code d4709b12}, the r6 pin, under the portable directory names of f7833369; an earlier revision
+     * lacks some. Each is walked in Dijkstra with a policy that also checks every value's shape, and read with its typed
+     * reader if it has one.
      */
     @Test
     void everyUsableDijkstraSampleReadsAndWalks() throws IOException {
@@ -247,7 +248,7 @@ class LedgerReaderConformanceTest {
         for (String[] sample : dijkstraSamples()) {
             listed.merge(sample[0], 1, Integer::sum);
             Path file = CborDataset.root().resolve("dijkstra").resolve(sample[1]);
-            assertThat(file).as("a sample of cardano-cbor-dataset f8b238b4").exists();
+            assertThat(file).as("a sample of cardano-cbor-dataset a5ce5c28").exists();
             try {
                 reads.get(sample[0]).accept(CborSpan.of(Files.readAllBytes(file)));
                 read.merge(sample[0], 1, Integer::sum);

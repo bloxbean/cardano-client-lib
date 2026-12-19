@@ -63,8 +63,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * rules a certificate is made of, valid and invalid alike (ADR 0003 I5, I6): whether it accepts a sample and, when it
  * does, the model it returns. {@code cbor-conformance/certificate-outcomes.txt} holds, for each rule, category and
  * entry point, the number of samples, how many were accepted and a digest of the outcomes. It was generated from the
- * decoders as they were before they moved onto the reader. The dataset has no licence, so nothing of a sample is kept
- * here.
+ * decoders as they were before they moved onto the reader. Nothing of a sample is kept here: the dataset is fetched at
+ * its pin.
  * <p>
  * Runs only with {@code -PcborDataset=<dataset dir>}. It writes the lines it computed to
  * {@code build/cbor-conformance/certificate-outcomes.txt}, and those are the file to compare or, for an approved
