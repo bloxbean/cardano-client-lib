@@ -1,5 +1,5 @@
 # ADR 0005: CCL's Haskell-strict reads and models over cardano-cbor-dataset a5ce5c28c8933ba85233d4989c0e3fe51a1d9d17, conway
-# 50579 of 50644 samples pass; 39052 of 39052 invalid samples rejected
+# 50580 of 50644 samples pass; 39052 of 39052 invalid samples rejected
 # <path> <strict: A | R:REASON | R:RULE | E> <model: D | F | E | -> <re-encoding: M | X | E | ->
 addr-keyhash/invalid-zap-0/00001-2964406df91507a5.input.cbor R:INDEFINITE_STRING - -
 addr-keyhash/invalid-zap-0/00002-6c2296f15b645514.input.cbor R:INDEFINITE_STRING - -
@@ -473,7 +473,7 @@ address/manual-invalid/pointer-certificate-index-too-large.input.cbor R:ADDRESS 
 address/manual-invalid/pointer-slot-too-large.input.cbor R:ADDRESS - -
 address/manual-invalid/pointer-transaction-index-too-large.input.cbor R:ADDRESS - -
 address/manual-invalid/pointer-with-a-byte-after-the-end.input.cbor R:ADDRESS - -
-address/manual-valid/byron-payload-array-with-a-wide-head.input.cbor A D X
+address/manual-valid/byron-payload-array-with-a-wide-head.input.cbor A D M
 address/manual-valid/byron-redemption-type.input.cbor A D M
 address/manual-valid/byron-with-a-network-magic.input.cbor A D M
 address/manual-valid/byron-with-a-path-and-a-network-magic.input.cbor A D M

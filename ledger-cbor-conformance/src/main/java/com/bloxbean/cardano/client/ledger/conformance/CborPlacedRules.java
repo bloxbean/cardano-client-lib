@@ -1,8 +1,10 @@
 package com.bloxbean.cardano.client.ledger.conformance;
 
 import co.nstant.in.cbor.model.Array;
+import co.nstant.in.cbor.model.ByteString;
 import co.nstant.in.cbor.model.DataItem;
 import co.nstant.in.cbor.model.UnsignedInteger;
+import com.bloxbean.cardano.client.address.ByronAddress;
 import com.bloxbean.cardano.client.exception.CborDeserializationException;
 import com.bloxbean.cardano.client.plutus.spec.BigIntPlutusData;
 import com.bloxbean.cardano.client.plutus.spec.BytesPlutusData;
@@ -205,9 +207,12 @@ final class CborPlacedRules {
                 sameAs("babbage_transaction_output", base.get("transaction_output")),
                 inCredential("hash28"),
                 inCredential("script_hash"),
+                // The dataset's rule is Haskell's Addr (mkRule @Addr), written back as a decoded address is
+                // (serialiseAddr): a Byron address canonically, with a new CRC. An output keeps its address as read, as
+                // the ledger's does (fromCborBothAddr), so the address model is the one to compare
                 model("address", reads(FieldType.ADDRESS),
                         cbor -> TransactionOutput.deserialize(item(addressOutput(cbor))),
-                        c -> at(((TransactionOutput) c).serialize(), 0)),
+                        c -> asDecodedAddress(at(((TransactionOutput) c).serialize(), 0))),
                 kept("data", reads(FieldType.DATA),
                         cbor -> TransactionOutput.deserialize(item(datumOutput(cat("8201", cbor))))),
                 model("ex_units", reads(FieldType.EX_UNITS),
@@ -426,6 +431,14 @@ final class CborPlacedRules {
 
     private static List<MultiAsset> multiAssets(Value value) {
         return value.getMultiAssets() != null ? value.getMultiAssets() : List.of();
+    }
+
+    /** An address as Haskell's {@code Addr} writes it: a Byron address (a CBOR array, 0x82) canonically. */
+    private static DataItem asDecodedAddress(DataItem address) {
+        byte[] bytes = ((ByteString) address).getBytes();
+        return bytes.length > 0 && bytes[0] == (byte) 0x82
+                ? new ByteString(new ByronAddress(bytes).getCanonicalBytes())
+                : address;
     }
 
     private static byte[] addressOutput(byte[] address) {
