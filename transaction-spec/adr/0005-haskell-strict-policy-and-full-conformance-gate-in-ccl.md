@@ -633,7 +633,9 @@ invalid. A TPraos header, Shelley's to Alonzo's, is `decodeRecordNamed` in every
 Ledger PR #5948 (`3b0a49bc`, first in `cardano-protocol-0.2.0.0`, in no released node) makes the Praos and Leios
 headers `decodeRecordNamed`: a Dijkstra header's length is Dijkstra's rule, left to its policy (ADR 0003 M7b), and a
 node built on that ledger would need this rule revisited for Conway. `HaskellPolicy.header(span, era)` takes the era a
-chain-sync envelope names; a header read with no era, and `p.block`'s, are read as Conway's.
+chain-sync envelope names, and holds the header to that era's layouts (`EraSpec`); a header read with no era, and
+`p.block`'s, are read as Conway's, in either layout to Conway's. A Dijkstra header in the 12-item Leios layout has no
+rules until M7b and is reported as unsupported (`UnsupportedEraException`), not as malformed.
 
 ## 13. Related findings (out of scope)
 
@@ -788,6 +790,13 @@ chain-sync envelope names; a header read with no era, and `p.block`'s, are read 
     (`fromCborBothAddr`, `UnsafeCompactAddr`), so no transaction's bytes change (`TransactionOutputTest`). The
     outcomes file changes on that one line, from `A D X` to `A D M`: 50,580 of 50,644 pass, 64 misses, 64 reviewed
     divergences from cardano-node.
+  - A header read with an era has that era's layout (reviewer2, `70f413fc`): `HaskellPolicy.header(span, era)` used the
+    era only for the length rule and accepted either layout to Conway's, so a 15-item TPraos header passed as Conway's
+    and a 10-item Praos header as Alonzo's. It now checks the era's layouts (`RawHeader.layoutIn`); with no era nothing
+    changes. A 12-item Leios header in Dijkstra throws `UnsupportedEraException` (all 100 of the dataset's Dijkstra
+    `header/valid` samples), so a caller can tell it from malformed input; Dijkstra's rules are M7b
+    (`HaskellPolicyTest.aHeaderOfAnEraHasThatErasLayout`, `aLeiosHeaderIsUnsupportedNotMalformed`). The gate's
+    `header` rules read with no era, so its outcomes are unchanged.
   - Yano's `06e42570`: a URL or a non-empty collection is checked at its entry, so a rejection names the record and key;
     `check` lists those types (J9). Reason codes unchanged. Yano's `54fefd31` (one decoder version) and `70ed6ace`
     (Byron address) are not taken: the first is against this ADR's per-era `forEra`, the second is not needed here (`ByronAddress`

@@ -226,19 +226,30 @@ public final class HaskellPolicy implements FormatPolicy {
      * node has it, so the definite rule is Babbage's and Conway's alone (ADR 0005 Q4), and a Dijkstra header's length
      * is left to Dijkstra's rules (ADR 0003 M7b), of either length as in that ledger.
      *
+     * <p>Its layout is the era's: a TPraos header in Shelley to Alonzo, a Praos header in Babbage and Conway, and in
+     * Dijkstra a Praos header (cardano-node 11.2) or a Leios header (12 items). A Leios header has no rules here until
+     * Dijkstra's (ADR 0003 M7b): it is reported as unsupported, not as malformed. With no era, a header may have
+     * either layout to Conway's.
+     *
      * @param header a header as encoded
      * @param era    the header's era, as a chain-sync envelope names it; null for a header read with no era, which is
      *               read as a Conway header
      * @return CCL's view of it
-     * @throws LedgerDecodingException when Haskell would not decode it
+     * @throws LedgerDecodingException when Haskell would not decode it, including a header in another era's layout
+     * @throws UnsupportedEraException for a Dijkstra header in the Leios layout, which has no rules here yet
      */
     public static RawHeader header(CborSpan header, Era era) {
+        if (era != null && strict(() -> RawHeader.layoutIn(header, era)) == HeaderLayout.NESTED_12) {
+            throw new UnsupportedEraException(era.getValue(),
+                    "a Leios header (12 items) of " + era + " has no decoding rules yet (ADR 0003 M7b)");
+        }
         return strict(() -> {
             if (era == null || era.getValue() <= Era.Conway.getValue()) {
                 praosDefinite(header);
             }
+            // the layout is one to Conway's, whose fields no decoder version below 12 changes
             RawHeader.walk(header, CONWAY);
-            return RawHeader.of(header);
+            return era == null ? RawHeader.of(header) : RawHeader.of(header, era);
         });
     }
 

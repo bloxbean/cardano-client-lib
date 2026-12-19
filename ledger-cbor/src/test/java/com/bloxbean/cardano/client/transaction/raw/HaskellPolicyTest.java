@@ -409,6 +409,48 @@ class HaskellPolicyTest {
                 .isInstanceOf(LedgerDecodingException.class).hasMessageContaining("hash of 0 bytes");
     }
 
+    /**
+     * A header read in an era has that era's layout: a TPraos header (15 items) to Alonzo, a Praos header (10 items)
+     * in Babbage and Conway, and in Dijkstra a Praos header or a Leios one (12 items). With no era, either layout to
+     * Conway's.
+     */
+    @Test
+    void aHeaderOfAnEraHasThatErasLayout() {
+        String tpraos = "82" + FLAT_BODY + KES_SIGNATURE;
+        String praos = "82" + BODY_10 + KES_SIGNATURE;
+        for (Era era : new Era[]{Era.Babbage, Era.Conway, Era.Dijkstra}) {
+            refusesLayoutIn(era, tpraos, "found 15");
+        }
+        for (Era era : new Era[]{Era.Shelley, Era.Allegra, Era.Mary, Era.Alonzo}) {
+            refusesLayoutIn(era, praos, "found 10");
+            decodesIn(era, tpraos);
+        }
+        decodesIn(Era.Dijkstra, praos);
+        decodes(tpraos);
+        decodes(praos);
+    }
+
+    /**
+     * A Leios header, Dijkstra's 12-item one, has no rules until Dijkstra's (ADR 0003 M7b): in Dijkstra it is reported
+     * as unsupported, not as malformed; in any other era, or with no era, it is the wrong layout.
+     */
+    @Test
+    void aLeiosHeaderIsUnsupportedNotMalformed() {
+        String leios = "82" + "8c" + BODY_10.substring(2) + "f4" + "f6" + KES_SIGNATURE;
+        assertThatThrownBy(() -> HaskellPolicy.header(CborSpan.of(HexUtil.decodeHexString(leios)), Era.Dijkstra))
+                .isInstanceOf(UnsupportedEraException.class).hasMessageContaining("Leios header")
+                .extracting(e -> ((UnsupportedEraException) e).eraIndex()).isEqualTo(8L);
+        refusesLayoutIn(Era.Conway, leios, "found 12");
+        refuses(leios, "found 12");
+    }
+
+    private static void refusesLayoutIn(Era era, String header, String reason) {
+        assertThatThrownBy(() -> HaskellPolicy.header(CborSpan.of(HexUtil.decodeHexString(header)), era))
+                .isInstanceOf(LedgerDecodingException.class).hasMessageContaining(reason)
+                .extracting(e -> ((LedgerDecodingException) e).reason())
+                .isEqualTo(LedgerDecodingException.Reason.STRUCTURE);
+    }
+
     @Test
     void aHeaderHasTheLayoutItsBodyHas() {
         decodes("82" + FLAT_BODY + KES_SIGNATURE);
