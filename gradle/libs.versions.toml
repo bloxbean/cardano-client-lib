@@ -28,6 +28,7 @@ javapoet="com.squareup:javapoet:1.13.0"
 google-testing-compile="com.google.testing.compile:compile-testing:0.21.0"
 mockito-core = "org.mockito:mockito-core:5.12.0"
 mockito-junit-jupiter = "org.mockito:mockito-junit-jupiter:5.12.0"
+archunit = "com.tngtech.archunit:archunit:1.5.1"
 
 lombok = "org.projectlombok:lombok:1.18.42"
 apache-common-text="org.apache.commons:commons-text:1.15.0"

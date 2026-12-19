@@ -11,6 +11,8 @@ dependencies {
     api project(':governance')
 
     implementation(libs.bouncycastle.bcprov)
+
+    testImplementation(libs.archunit)
 }
 
 publishing {
