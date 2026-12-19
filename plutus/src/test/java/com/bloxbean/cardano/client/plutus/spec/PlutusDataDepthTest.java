@@ -1,13 +1,12 @@
 package com.bloxbean.cardano.client.plutus.spec;
 
+import com.bloxbean.cardano.client.test.InterpretedJvm;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
+import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.concurrent.TimeUnit;
+import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,18 +27,8 @@ class PlutusDataDepthTest {
     }
 
     @Test
-    void inForkedInterpretedJvm() throws IOException, InterruptedException {
-        String java = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
-        Process process = new ProcessBuilder(List.of(java, "-Xint", "-cp", System.getProperty("java.class.path"),
-                PlutusDataDepthFixtures.class.getName()))
-                .redirectErrorStream(true)
-                .start();
-        boolean finished = process.waitFor(5, TimeUnit.MINUTES);
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        if (!finished)
-            process.destroyForcibly();
-        assertThat(finished).as("forked -Xint JVM finished in time").isTrue();
-        assertThat(process.exitValue()).as(output).isZero();
+    void inForkedInterpretedJvm(@TempDir Path tempDir) throws IOException, InterruptedException {
+        String output = InterpretedJvm.run(PlutusDataDepthFixtures.class, tempDir);
         assertThat(output).contains("ok: list datum (100,000 levels)");
     }
 

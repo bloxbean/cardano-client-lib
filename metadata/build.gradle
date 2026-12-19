@@ -3,6 +3,9 @@ dependencies {
     api project(':crypto')
     
     implementation libs.jackson.dataformat.yaml
+    testImplementation(project(':test-support')) {
+        exclude group: 'net.jqwik'
+    }
 }
 
 // The real transactions and blocks committed with the transaction-spec tests are also the corpus of the metadata
