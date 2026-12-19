@@ -178,6 +178,7 @@ All artifacts use group `com.bloxbean.cardano` and version `0.8.0-pre8`.
 - `cardano-client-common-spec` — Shared CBOR spec types used across transaction and ledger modules. Entry point: `com.bloxbean.cardano.client.spec`
 - `cardano-client-ledger-cbor` —  Entry point: ``
 - `cardano-client-transaction-spec` — CDDL-faithful transaction types and CBOR serialization. Entry point: `com.bloxbean.cardano.client.transaction.spec.Transaction`
+- `cardano-client-ledger-cbor-conformance` —  Entry point: ``
 - `cardano-client-core-api` — Core abstractions: UtxoSupplier, ProtocolParamsSupplier, TransactionProcessor. Entry point: `com.bloxbean.cardano.client.api.UtxoSupplier`
 - `cardano-client-coinselection` — UTXO selection strategies. Note the default filters UTXOs carrying a datum hash — that matters when spending script outputs. Entry point: `com.bloxbean.cardano.client.coinselection.UtxoSelectionStrategy`
 - `cardano-client-crypto-ext` — Extended cryptographic primitives (BLS12-381, additional hashes). Entry point: `com.bloxbean.cardano.client.crypto.bls`
