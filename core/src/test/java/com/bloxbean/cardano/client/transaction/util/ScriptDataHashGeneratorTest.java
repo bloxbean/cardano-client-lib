@@ -203,7 +203,7 @@ class ScriptDataHashGeneratorTest {
         String hash = HexUtil.encodeHexString(hashBytes);
         System.out.println(hash);
 
-        assertThat(hash).isEqualTo("7793caa4709c7ebf536d3f6d6113f600c3383e72b0b4a214e004d1d5469ac71f");
+        assertThat(hash).isEqualTo("3cbb91b9c0fbe5a4fb75331120565682a54af760d996c11703493134c088fc6f");
     }
 
     @Test

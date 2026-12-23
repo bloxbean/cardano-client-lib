@@ -455,4 +455,40 @@ class FeeCalculatorsTest extends BaseTest {
         assertThat(transaction.getBody().getOutputs().get(1).getValue().getCoin())
                 .isEqualTo(ONE_ADA.multiply(BigInteger.valueOf(3)).subtract(expectedFee.add(scriptFee).add(tierRefScriptFee)));
     }
+
+    @Test
+    void feeCalculator_onlyDatum_withRefScriptInInput_whenNoScriptSupplier() throws Exception {
+        BigInteger expectedFee = BigInteger.valueOf(18000);
+        given(feeCalculationService.calculateFee(any(Transaction.class))).willReturn(expectedFee);
+
+        Utxo utxo = Utxo.builder()
+                .txHash("735262c68b5fa220dee2b447d0d1dd44e0800ba6212dcea7955c561f365fb0e9")
+                .outputIndex(0)
+                .referenceScriptHash("635262c68b5fa220dee2b447d0d1dd44e0800ba6212dcea7955c561")
+                .build();
+        given(utxoSupplier.getTxOutput(utxo.getTxHash(), utxo.getOutputIndex())).willReturn(Optional.of(utxo));
+
+        String sender = new Account(Networks.testnet()).baseAddress();
+        Transaction transaction = Transaction.builder()
+                .body(TransactionBody.builder()
+                        .inputs(List.of(new TransactionInput(utxo.getTxHash(), utxo.getOutputIndex())))
+                        .outputs(List.of(TransactionOutput.builder()
+                                .address(sender)
+                                .value(Value.builder().coin(ONE_ADA).build())
+                                .build()))
+                        .build())
+                .witnessSet(TransactionWitnessSet.builder()
+                        .plutusDataList(List.of(BigIntPlutusData.of(42)))
+                        .build())
+                .build();
+
+        TxBuilderContext context = new TxBuilderContext(utxoSupplier, protocolParams);
+        context.setFeeCalculationService(feeCalculationService); //Mock FeeCalculationService
+        context.addUtxo(utxo);
+
+        FeeCalculators.feeCalculator(sender, 1).apply(context, transaction);
+
+        assertThat(transaction.getBody().getScriptDataHash()).isNotNull();
+        assertThat(transaction.getBody().getFee()).isEqualTo(expectedFee);
+    }
 }

@@ -78,7 +78,12 @@ public class ScriptDataHashGenerator {
             encodedBytes = Bytes.concat(redeemerBytes, plutusDataBytes, costMdls.getLanguageViewEncoding());
         } else {
             if (era.value >= Era.Conway.value) {
-                encodedBytes = Bytes.concat(HexUtil.decodeHexString("0xA0"), plutusDataBytes, costMdls.getLanguageViewEncoding());
+                /**
+                 ; Same as below, but the empty redeemers are a map from Conway era:
+                 ; [ A0 | datums | A0 ]
+                 ; No script runs without a redeemer, so the language views are empty whatever the cost models are.
+                 **/
+                encodedBytes = Bytes.concat(HexUtil.decodeHexString("0xA0"), plutusDataBytes, HexUtil.decodeHexString("0xA0"));
             } else { //Pre conway era
                 /**
                  ; Finally, note that in the case that a transaction includes datums but does not

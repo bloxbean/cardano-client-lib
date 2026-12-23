@@ -92,7 +92,7 @@ public class FeeCalculators {
                 }
             }
 
-            //Check if script transaction (i.e; script datashash is set) and any input utxos has reference script.
+            //Check if script datahash is set (script or datum only transaction) and any input utxos has reference script.
             //If yes, we need to calculate reference script fee for input utxos as well
             //https://github.com/bloxbean/cardano-client-lib/issues/450
             long totalRefScriptBytesInInputs = 0;
@@ -112,13 +112,16 @@ public class FeeCalculators {
                         .sum();
 
                 //Fetch the missing reference scripts and calculate the size
-                if (inputWithScriptRefToBeFetched != null && inputWithScriptRefToBeFetched.size() > 0) {
+                if (inputWithScriptRefToBeFetched != null && inputWithScriptRefToBeFetched.size() > 0
+                        && context.getScriptSupplier() != null) {
                     totalRefScriptBytesInInputs = inputRefScriptSize + ReferenceScriptUtil.totalRefScriptsSizeInInputs(
                             context.getUtxoSupplier(),
                             context.getScriptSupplier(),
                             inputWithScriptRefToBeFetched);
                 } else {
                     totalRefScriptBytesInInputs = inputRefScriptSize;
+                    if (!inputWithScriptRefToBeFetched.isEmpty())
+                        log.debug("Script supplier is required to calculate reference script fee for input utxos.");
                 }
             }
 
