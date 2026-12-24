@@ -12,6 +12,7 @@ import com.bloxbean.cardano.client.api.UtxoSupplier;
 import com.bloxbean.cardano.client.common.model.Networks;
 import com.bloxbean.cardano.client.function.TxBuilder;
 import com.bloxbean.cardano.client.function.TxBuilderContext;
+import com.bloxbean.cardano.client.function.exception.TxBuildException;
 import com.bloxbean.cardano.client.plutus.spec.*;
 import com.bloxbean.cardano.client.transaction.spec.*;
 import com.bloxbean.cardano.client.util.HexUtil;
@@ -19,6 +20,9 @@ import com.bloxbean.cardano.client.api.util.PolicyUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -27,6 +31,7 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -35,12 +40,23 @@ import java.util.Optional;
 import static com.bloxbean.cardano.client.common.ADAConversionUtil.adaToLovelace;
 import static com.bloxbean.cardano.client.common.CardanoConstants.ONE_ADA;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class FeeCalculatorsTest extends BaseTest {
+    private static final String SENDER = new Account(Networks.testnet()).baseAddress();
+    private static final String MISSING_SCRIPT_HASH = "635262c68b5fa220dee2b447d0d1dd44e0800ba6212dcea7955c561f";
+    private static final PlutusV2Script REF_SCRIPT = PlutusV2Script.builder()
+            .cborHex("4c4b0100002223300214a22941")
+            .build();
+    private static final String UTXO_TX_HASH = "735262c68b5fa220dee2b447d0d1dd44e0800ba6212dcea7955c561f365fb0e9";
+    private static final BigInteger FEE = BigInteger.valueOf(18000);
+    private static final BigInteger SCRIPT_FEE = BigInteger.valueOf(1000);
+    private static final BigInteger REF_SCRIPT_FEE = BigInteger.valueOf(5000);
+
     @Mock
     UtxoSupplier utxoSupplier;
 
@@ -457,23 +473,126 @@ class FeeCalculatorsTest extends BaseTest {
     }
 
     @Test
-    void feeCalculator_onlyDatum_withRefScriptInInput_whenNoScriptSupplier() throws Exception {
-        BigInteger expectedFee = BigInteger.valueOf(18000);
-        given(feeCalculationService.calculateFee(any(Transaction.class))).willReturn(expectedFee);
+    void feeCalculator_onlyDatum_whenRefScriptsOfInputsAreMissing_throwsException() throws Exception {
+        TxBuilderContext context = contextWithUtxos(utxoWithRefScript(0, MISSING_SCRIPT_HASH),
+                utxoWithRefScript(1, MISSING_SCRIPT_HASH));
 
-        Utxo utxo = Utxo.builder()
-                .txHash("735262c68b5fa220dee2b447d0d1dd44e0800ba6212dcea7955c561f365fb0e9")
-                .outputIndex(0)
-                .referenceScriptHash("635262c68b5fa220dee2b447d0d1dd44e0800ba6212dcea7955c561")
+        assertThatThrownBy(() -> FeeCalculators.feeCalculator(SENDER, 1).apply(context, datumTransaction()))
+                .isInstanceOf(TxBuildException.class)
+                .hasMessageContaining(UTXO_TX_HASH + "#0")
+                .hasMessageContaining(UTXO_TX_HASH + "#1")
+                .hasMessageContaining("Set a script supplier or provide the script as a reference script.");
+    }
+
+    @Test
+    void feeCalculator_withRedeemer_whenRefScriptOfInputIsMissing_throwsException() throws Exception {
+        TxBuilderContext context = contextWithUtxos(utxoWithRefScript(0, MISSING_SCRIPT_HASH));
+
+        assertThatThrownBy(() -> FeeCalculators.feeCalculator(SENDER, 1).apply(context, redeemerTransaction()))
+                .isInstanceOf(TxBuildException.class)
+                .hasMessageContaining(UTXO_TX_HASH + "#0");
+    }
+
+    @Test
+    void feeCalculator_whenOneOfTwoRefScriptsOfInputsIsMissing_throwsException() throws Exception {
+        TxBuilderContext context = contextWithUtxos(utxoWithRefScript(0, REF_SCRIPT.getPolicyId()),
+                utxoWithRefScript(1, MISSING_SCRIPT_HASH));
+        context.addRefScripts(REF_SCRIPT);
+
+        assertThatThrownBy(() -> FeeCalculators.feeCalculator(SENDER, 1).apply(context, datumTransaction()))
+                .isInstanceOf(TxBuildException.class)
+                .hasMessageContaining(UTXO_TX_HASH + "#1")
+                .hasMessageNotContaining(UTXO_TX_HASH + "#0");
+    }
+
+    @Test
+    void feeCalculator_whenNoRefScriptInInput_andNoProtocolParams() throws Exception {
+        protocolParams = null;
+        TxBuilderContext context = contextWithUtxos(utxoWithRefScript(0, null));
+        Transaction transaction = redeemerTransaction();
+
+        FeeCalculators.feeCalculator(SENDER, 1).apply(context, transaction);
+
+        assertThat(transaction.getBody().getFee()).isEqualTo(FEE.add(SCRIPT_FEE));
+    }
+
+    @Test
+    void feeCalculator_whenRefScriptOfInputIsInContext() throws Exception {
+        TxBuilderContext context = contextWithUtxos(utxoWithRefScript(0, REF_SCRIPT.getPolicyId()),
+                utxoWithRefScript(1, null));
+        context.addRefScripts(REF_SCRIPT);
+        Transaction transaction = datumTransaction();
+
+        FeeCalculators.feeCalculator(SENDER, 1).apply(context, transaction);
+
+        assertThat(transaction.getBody().getFee()).isEqualTo(FEE.add(REF_SCRIPT_FEE));
+    }
+
+    @Test
+    void feeCalculator_whenRefScriptOfInputIsInScriptSupplier() throws Exception {
+        TxBuilderContext context = contextWithUtxos(utxoWithRefScript(0, REF_SCRIPT.getPolicyId()))
+                .setScriptSupplier(scriptSupplier);
+        given(scriptSupplier.getScript(REF_SCRIPT.getPolicyId())).willReturn(Optional.of(REF_SCRIPT));
+        Transaction transaction = datumTransaction();
+
+        FeeCalculators.feeCalculator(SENDER, 1).apply(context, transaction);
+
+        assertThat(transaction.getBody().getFee()).isEqualTo(FEE.add(REF_SCRIPT_FEE));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "0")
+    void feeCalculator_whenRefScriptOfInputIsMissing_butRefScriptHasNoPrice(BigDecimal refScriptCostPerByte) throws Exception {
+        protocolParams.setMinFeeRefScriptCostPerByte(refScriptCostPerByte);
+        TxBuilderContext context = contextWithUtxos(utxoWithRefScript(0, MISSING_SCRIPT_HASH));
+        Transaction transaction = datumTransaction();
+
+        FeeCalculators.feeCalculator(SENDER, 1).apply(context, transaction);
+
+        assertThat(transaction.getBody().getFee()).isEqualTo(FEE);
+    }
+
+    private TxBuilderContext contextWithUtxos(Utxo... utxos) throws Exception {
+        given(feeCalculationService.calculateFee(any(Transaction.class))).willReturn(FEE);
+        given(feeCalculationService.calculateScriptFee(ArgumentMatchers.<List<ExUnits>>any())).willReturn(SCRIPT_FEE);
+        given(feeCalculationService.tierRefScriptFee(REF_SCRIPT.scriptRefBytes().length)).willReturn(REF_SCRIPT_FEE);
+
+        TxBuilderContext context = new TxBuilderContext(utxoSupplier, protocolParams)
+                .withCostMdls(new CostMdls()); //protocol-params.json has no cost models
+        context.setFeeCalculationService(feeCalculationService); //Mock FeeCalculationService
+        for (Utxo utxo : utxos) {
+            given(utxoSupplier.getTxOutput(utxo.getTxHash(), utxo.getOutputIndex())).willReturn(Optional.of(utxo));
+            context.addUtxo(utxo);
+        }
+        return context;
+    }
+
+    private Utxo utxoWithRefScript(int outputIndex, String referenceScriptHash) {
+        return Utxo.builder()
+                .txHash(UTXO_TX_HASH)
+                .outputIndex(outputIndex)
+                .referenceScriptHash(referenceScriptHash)
                 .build();
-        given(utxoSupplier.getTxOutput(utxo.getTxHash(), utxo.getOutputIndex())).willReturn(Optional.of(utxo));
+    }
 
-        String sender = new Account(Networks.testnet()).baseAddress();
-        Transaction transaction = Transaction.builder()
+    private Transaction redeemerTransaction() {
+        Transaction transaction = datumTransaction();
+        transaction.getWitnessSet().setPlutusDataList(List.of());
+        transaction.getWitnessSet().setRedeemers(List.of(Redeemer.builder()
+                .index(BigInteger.ZERO)
+                .tag(RedeemerTag.Spend)
+                .data(BigIntPlutusData.of(7))
+                .exUnits(ExUnits.builder().mem(BigInteger.ONE).steps(BigInteger.ONE).build())
+                .build()));
+        return transaction;
+    }
+
+    private Transaction datumTransaction() {
+        return Transaction.builder()
                 .body(TransactionBody.builder()
-                        .inputs(List.of(new TransactionInput(utxo.getTxHash(), utxo.getOutputIndex())))
                         .outputs(List.of(TransactionOutput.builder()
-                                .address(sender)
+                                .address(SENDER)
                                 .value(Value.builder().coin(ONE_ADA).build())
                                 .build()))
                         .build())
@@ -481,14 +600,5 @@ class FeeCalculatorsTest extends BaseTest {
                         .plutusDataList(List.of(BigIntPlutusData.of(42)))
                         .build())
                 .build();
-
-        TxBuilderContext context = new TxBuilderContext(utxoSupplier, protocolParams);
-        context.setFeeCalculationService(feeCalculationService); //Mock FeeCalculationService
-        context.addUtxo(utxo);
-
-        FeeCalculators.feeCalculator(sender, 1).apply(context, transaction);
-
-        assertThat(transaction.getBody().getScriptDataHash()).isNotNull();
-        assertThat(transaction.getBody().getFee()).isEqualTo(expectedFee);
     }
 }

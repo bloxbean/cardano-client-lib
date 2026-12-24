@@ -111,6 +111,18 @@ public class FeeCalculators {
                         .mapToLong(bytes -> bytes.length)
                         .sum();
 
+                //Without the size of a missing reference script, the fee would be too low
+                if (context.getScriptSupplier() == null && !inputWithScriptRefToBeFetched.isEmpty()) {
+                    var refScriptCostPerByte = context.getProtocolParams().getMinFeeRefScriptCostPerByte();
+                    if (refScriptCostPerByte != null && refScriptCostPerByte.signum() > 0) {
+                        String inputs = inputWithScriptRefToBeFetched.stream()
+                                .map(input -> input.getTransactionId() + "#" + input.getIndex())
+                                .collect(Collectors.joining(", "));
+                        throw new TxBuildException("Reference script is required to calculate the fee for input : " + inputs +
+                                ". Set a script supplier or provide the script as a reference script.");
+                    }
+                }
+
                 //Fetch the missing reference scripts and calculate the size
                 if (inputWithScriptRefToBeFetched != null && inputWithScriptRefToBeFetched.size() > 0
                         && context.getScriptSupplier() != null) {
@@ -120,8 +132,6 @@ public class FeeCalculators {
                             inputWithScriptRefToBeFetched);
                 } else {
                     totalRefScriptBytesInInputs = inputRefScriptSize;
-                    if (!inputWithScriptRefToBeFetched.isEmpty())
-                        log.debug("Script supplier is required to calculate reference script fee for input utxos.");
                 }
             }
 
