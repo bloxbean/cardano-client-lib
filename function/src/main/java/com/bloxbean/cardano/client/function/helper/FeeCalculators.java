@@ -92,7 +92,7 @@ public class FeeCalculators {
                 }
             }
 
-            //Check if script transaction (i.e; script datashash is set) and any input utxos has reference script.
+            //Check if script datahash is set (script or datum only transaction) and any input utxos has reference script.
             //If yes, we need to calculate reference script fee for input utxos as well
             //https://github.com/bloxbean/cardano-client-lib/issues/450
             long totalRefScriptBytesInInputs = 0;
@@ -111,8 +111,21 @@ public class FeeCalculators {
                         .mapToLong(bytes -> bytes.length)
                         .sum();
 
+                //Without the size of a missing reference script, the fee would be too low
+                if (context.getScriptSupplier() == null && !inputWithScriptRefToBeFetched.isEmpty()) {
+                    var refScriptCostPerByte = context.getProtocolParams().getMinFeeRefScriptCostPerByte();
+                    if (refScriptCostPerByte != null && refScriptCostPerByte.signum() > 0) {
+                        String inputs = inputWithScriptRefToBeFetched.stream()
+                                .map(input -> input.getTransactionId() + "#" + input.getIndex())
+                                .collect(Collectors.joining(", "));
+                        throw new TxBuildException("Reference script is required to calculate the fee for input : " + inputs +
+                                ". Set a script supplier or provide the script as a reference script.");
+                    }
+                }
+
                 //Fetch the missing reference scripts and calculate the size
-                if (inputWithScriptRefToBeFetched != null && inputWithScriptRefToBeFetched.size() > 0) {
+                if (inputWithScriptRefToBeFetched != null && inputWithScriptRefToBeFetched.size() > 0
+                        && context.getScriptSupplier() != null) {
                     totalRefScriptBytesInInputs = inputRefScriptSize + ReferenceScriptUtil.totalRefScriptsSizeInInputs(
                             context.getUtxoSupplier(),
                             context.getScriptSupplier(),

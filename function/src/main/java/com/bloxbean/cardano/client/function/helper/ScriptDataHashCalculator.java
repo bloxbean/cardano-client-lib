@@ -25,8 +25,8 @@ public class ScriptDataHashCalculator {
     }
 
     public static void calculateScriptDataHash(TxBuilderContext ctx, Transaction transaction) {
-        boolean containsPlutusScript = false;
-        //check if plutusscript exists
+        boolean scriptDataHashRequired = false;
+        //check if a plutus script, a redeemer or a datum exists
         if ((transaction.getWitnessSet().getPlutusV1Scripts() != null
                 && transaction.getWitnessSet().getPlutusV1Scripts().size() > 0)
                 || (transaction.getWitnessSet().getPlutusV2Scripts() != null
@@ -35,8 +35,10 @@ public class ScriptDataHashCalculator {
                 && transaction.getWitnessSet().getPlutusV3Scripts().size() > 0)
                 || (transaction.getWitnessSet().getRedeemers() != null
                 && transaction.getWitnessSet().getRedeemers().size() > 0)
+                || (transaction.getWitnessSet().getPlutusDataList() != null
+                && transaction.getWitnessSet().getPlutusDataList().size() > 0)
         ) {
-            containsPlutusScript = true;
+            scriptDataHashRequired = true;
         }
 
         CostMdls costMdls = ctx.getCostMdls();
@@ -69,7 +71,7 @@ public class ScriptDataHashCalculator {
             }
         }
 
-        if (containsPlutusScript) {
+        if (scriptDataHashRequired) {
             //Script dataHash
             byte[] scriptDataHash;
             try {
