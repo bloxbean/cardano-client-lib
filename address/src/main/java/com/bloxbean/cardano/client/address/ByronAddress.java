@@ -19,7 +19,10 @@ import java.util.OptionalLong;
  */
 public class ByronAddress {
     private final byte[] bytes;
-    private final String address;
+    // For an address built from bytes, encoded when it is first read: Base58 is quadratic in the address's length,
+    // and the attributes may be large. Not volatile, and safe to share between threads: a String is seen whole
+    // (JLS 17.5), and a thread that sees null encodes the same text again.
+    private String address;
     private final byte[] root;
     private final byte[] derivationPath;
     private final Long protocolMagic;
@@ -50,7 +53,7 @@ public class ByronAddress {
         ByronAddressDecoder.Decoded decoded = ByronAddressDecoder.decode(bytes);
 
         this.bytes = bytes.clone();
-        this.address = address != null ? address : Base58.encode(bytes);
+        this.address = address;
         this.root = decoded.root;
         this.derivationPath = decoded.derivationPath;
         this.protocolMagic = decoded.protocolMagic;
@@ -59,9 +62,8 @@ public class ByronAddress {
     }
 
     /**
-     * Checks that the bytes are a Byron address, exactly as {@link #ByronAddress(byte[])} does, without building its
-     * Base58 text (whose encoding is quadratic in the address's length, and a Byron address's attributes may be
-     * large). For a validator of received bytes, such as the Haskell-strict decoding policy.
+     * Checks that the bytes are a Byron address, exactly as {@link #ByronAddress(byte[])} does, without building an
+     * address. For a validator of received bytes, such as the Haskell-strict decoding policy.
      *
      * @param bytes Byron address bytes
      * @throws AddressFormatException if the bytes are not a valid Byron address
@@ -99,11 +101,16 @@ public class ByronAddress {
     }
 
     public String toBase58() {
-        return address;
+        String base58 = address;
+        if (base58 == null) {
+            base58 = Base58.encode(bytes);
+            address = base58;
+        }
+        return base58;
     }
 
     public String getAddress() {
-        return address;
+        return toBase58();
     }
 
     /**
