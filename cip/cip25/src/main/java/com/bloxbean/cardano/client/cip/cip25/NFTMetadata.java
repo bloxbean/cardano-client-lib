@@ -17,13 +17,21 @@ public class NFTMetadata extends CBORMetadata {
     private CBORMetadataMap policyMap;
 
     private NFTMetadata() {
-        policyMap = new CBORMetadataMap();
-        policyMap.put(VERSION_KEY, BigInteger.valueOf(version));
-        put(LABEL, policyMap);
+        initPolicyMap();
     }
 
     private NFTMetadata(Map map) {
         super(map);
+        policyMap = (CBORMetadataMap) get(LABEL);
+        if (policyMap == null) {
+            initPolicyMap();
+        }
+    }
+
+    private void initPolicyMap() {
+        policyMap = new CBORMetadataMap();
+        policyMap.put(VERSION_KEY, BigInteger.valueOf(version));
+        put(LABEL, policyMap);
     }
 
     /**

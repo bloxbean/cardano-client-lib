@@ -48,6 +48,13 @@ public class CIP67AssetNameUtilTest {
     }
 
     @Test
+    void isValidAssetNameChecksEveryPaddingBit() {
+        for (int bit : new int[]{0, 1, 2, 3, 28, 29, 30, 31}) {
+            assertEquals(false, CIP67AssetNameUtil.isValidAssetName(0x000de140 | (1 << bit)), "bit " + bit);
+        }
+    }
+
+    @Test
     void isValidAssetNameWrongChecksum() {
         boolean isValid = CIP67AssetNameUtil.isValidAssetName(0x000de130);
         assertEquals(false, isValid);

@@ -35,6 +35,18 @@ public class WalletTest {
     String testnetEntAddress2 = "addr_test1vrpr30ykyfa3pw6qkkun3dyyxsvftq3xukuyxdt58pxcpxgh9ewgq";
 
     @Test
+    void setAccountNoResetsStakeAddress() {
+        DefaultWallet wallet = (DefaultWallet) Wallet.createFromMnemonic(Networks.testnet(), phrase24W);
+        String account0 = wallet.getStakeAddress();
+
+        wallet.setAccountNo(1);
+
+        DefaultWallet account1 = (DefaultWallet) Wallet.createFromMnemonic(Networks.testnet(), phrase24W);
+        account1.setAccountNo(1);
+        assertThat(wallet.getStakeAddress()).isNotEqualTo(account0).isEqualTo(account1.getStakeAddress());
+    }
+
+    @Test
     void generateMnemonic24w() {
         Wallet hdWallet = Wallet.create(Networks.testnet());
         String mnemonic = hdWallet.getMnemonic();

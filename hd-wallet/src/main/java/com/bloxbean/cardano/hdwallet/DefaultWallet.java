@@ -227,6 +227,8 @@ public class DefaultWallet implements Wallet {
         this.accountNo = account;
         // invalidating cache since it is only held for one account
         cache = new HashMap<>();
+        stakeAddress = null;
+        stakeKeys = null;
     }
 
     @Override

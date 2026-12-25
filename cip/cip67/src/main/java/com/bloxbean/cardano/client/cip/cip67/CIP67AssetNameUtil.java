@@ -66,7 +66,7 @@ public class CIP67AssetNameUtil {
      * @return true if padding is valid
      */
     private static boolean isValidPadding(int assetName) {
-        return (assetName & 0xC000003) == 0;
+        return (assetName & 0xF000000F) == 0;
     }
 
     /**
