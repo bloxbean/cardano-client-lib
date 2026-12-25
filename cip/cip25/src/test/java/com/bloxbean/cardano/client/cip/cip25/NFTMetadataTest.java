@@ -13,6 +13,31 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 class NFTMetadataTest {
 
     @Test
+    void createFromBytesAllowsGetAndAdd() {
+        byte[] bytes = NFTMetadata.create()
+                .addNFT("policy", NFT.create().assetName("a").name("a").image("imageA"))
+                .serialize();
+
+        NFTMetadata metadata = NFTMetadata.create(bytes);
+        assertThat(metadata.getNFT("policy", "a").getImages()).containsExactly("imageA");
+
+        metadata.addNFT("policy", NFT.create().assetName("b").name("b").image("imageB"));
+        assertThat(NFTMetadata.create(metadata.serialize()).getNFT("policy", "b")).isNotNull();
+    }
+
+    @Test
+    void createFromBytesWithoutLabel721AllowsAdd() {
+        byte[] bytes = new com.bloxbean.cardano.client.metadata.cbor.CBORMetadata()
+                .put(BigInteger.ONE, "other")
+                .serialize();
+
+        NFTMetadata metadata = NFTMetadata.create(bytes)
+                .addNFT("policy", NFT.create().assetName("a").name("a").image("imageA"));
+
+        assertThat(NFTMetadata.create(metadata.serialize()).getNFT("policy", "a")).isNotNull();
+    }
+
+    @Test
     void createNFTMetadata() {
         String policyId_1 = "1e80fa1859c59b18ff4895a2c481cced459c6b4fcd6c445b5e907a92";
         String policyId_2 = "72ae99570a3b5dfdcff84bdd0e0b4805743ee3c3c27ab3ad6a3ce45b";
