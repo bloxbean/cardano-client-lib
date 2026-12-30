@@ -2,6 +2,7 @@ package com.bloxbean.cardano.client.transaction.spec;
 
 import co.nstant.in.cbor.CborDecoder;
 import co.nstant.in.cbor.CborException;
+import co.nstant.in.cbor.model.DataItem;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
 import com.bloxbean.cardano.client.crypto.Base58;
 import com.bloxbean.cardano.client.exception.AddressExcepion;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.zip.CRC32;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class TransactionOutputTest {
@@ -170,6 +172,26 @@ class TransactionOutputTest {
         assertThat(decoded).isEqualTo(built).hasSameHashCodeAs(built);
         assertThat(decoded.toBuilder().build()).isEqualTo(built);
         assertThat(decoded.toString()).isEqualTo(built.toString());
+    }
+
+    @Test
+    void theTextOfADecodedByronAddressIsEncodedAtMostOnce() throws Exception {
+        TransactionOutput decoded = TransactionOutput.deserialize(CborDecoder.decode(HexUtil.decodeHexString(BYRON_OUTPUT)).get(0));
+
+        String address = decoded.getAddress();
+
+        assertThat(address).isEqualTo(BYRON_BASE58);
+        assertThat(decoded.getAddress()).isSameAs(address);
+    }
+
+    @Test
+    void anInvalidByronAddressIsRefusedWhenItsOutputIsDecoded() throws Exception {
+        String wrongChecksum = BYRON_OUTPUT.replace("1a4e47c474", "1a4e47c475");
+        DataItem output = CborDecoder.decode(HexUtil.decodeHexString(wrongChecksum)).get(0);
+
+        assertThatThrownBy(() -> TransactionOutput.deserialize(output))
+                .isInstanceOf(CborDeserializationException.class)
+                .hasMessage("Bytes cannot be converted to bech32 address");
     }
 
     @Test

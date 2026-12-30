@@ -8,6 +8,7 @@ import com.bloxbean.cardano.client.address.util.AddressEncoderDecoderUtil;
 import com.bloxbean.cardano.client.address.util.AddressUtil;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
 import com.bloxbean.cardano.client.common.cbor.CborSpan;
+import com.bloxbean.cardano.client.crypto.Base58;
 import com.bloxbean.cardano.client.exception.AddressExcepion;
 import com.bloxbean.cardano.client.exception.CborDeserializationException;
 import com.bloxbean.cardano.client.exception.CborRuntimeException;
@@ -55,8 +56,8 @@ public class TransactionOutput {
     @ToString.Exclude
     private final DecodedDatum decodedDatum = new DecodedDatum();
 
-    //The Byron address this output was decoded with, its address until another is set. Its Base58 text is encoded
-    //when the address is read
+    //The bytes of the Byron address this output was decoded with, its address until another is set, and their Base58
+    //text once it is read. Not a ByronAddress: its decoded attributes can take many times the memory of the bytes
     @Getter(AccessLevel.NONE)
     @EqualsAndHashCode.Exclude
     private final DecodedAddress decodedAddress = new DecodedAddress();
@@ -86,13 +87,20 @@ public class TransactionOutput {
      * when the output is decoded: encoding it is quadratic in the address's length
      */
     public String getAddress() {
-        ByronAddress byron = decodedAddress.byron;
-        return byron != null ? byron.toBase58() : address;
+        byte[] bytes = decodedAddress.bytes;
+        if (bytes == null)
+            return address;
+        String base58 = decodedAddress.base58;
+        if (base58 == null) {
+            base58 = Base58.encode(bytes);
+            decodedAddress.base58 = base58;
+        }
+        return base58;
     }
 
     public void setAddress(String address) {
         this.address = address;
-        decodedAddress.byron = null;
+        decodedAddress.bytes = null;
     }
 
     //custom setters
@@ -242,10 +250,12 @@ public class TransactionOutput {
         Optional<byte[]> address = raw.addressBytes();
         if (address.isPresent()) {
             try {
-                if (AddressType.Byron.equals(AddressEncoderDecoderUtil.readAddressType(address.get())))
-                    output.decodedAddress.byron = new ByronAddress(address.get());
-                else
+                if (AddressType.Byron.equals(AddressEncoderDecoderUtil.readAddressType(address.get()))) {
+                    ByronAddress.validate(address.get());
+                    output.decodedAddress.bytes = address.get();
+                } else {
                     output.setAddress(AddressUtil.bytesToAddress(address.get()));
+                }
             } catch (Exception e) {
                 throw new CborDeserializationException("Bytes cannot be converted to bech32 address", e);
             }
@@ -301,6 +311,7 @@ public class TransactionOutput {
     }
 
     private static final class DecodedAddress {
-        private ByronAddress byron;
+        private byte[] bytes;
+        private String base58;
     }
 }
