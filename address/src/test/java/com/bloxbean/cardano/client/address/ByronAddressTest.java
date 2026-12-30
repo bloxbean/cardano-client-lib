@@ -12,11 +12,13 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 class ByronAddressTest {
@@ -168,6 +170,36 @@ class ByronAddressTest {
         assertThat(address.toBase58()).isEqualTo(base58);
         assertThat(address.getAddress()).isEqualTo(base58);
         assertThat(address.getBytes()).isEqualTo(bytes);
+    }
+
+    /**
+     * Base58 is quadratic in the address's length, and the attributes may be large: an address is built and read in
+     * linear time, not Base58-encoded.
+     */
+    @Test
+    void aLargeAddressIsBuiltAndReadWithoutItsBase58Text() {
+        byte[] bytes = envelope("83" + ROOT_ITEM + "a1" + "03" + bstr("00".repeat(65_536)) + "00");
+
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+            ByronAddress address = new ByronAddress(bytes);
+
+            assertThat(address.getBytes()).isEqualTo(bytes);
+            assertThat(HexUtil.encodeHexString(address.getRoot())).isEqualTo(ROOT);
+            assertThat(address.getUnknownAttributes().get(3)).hasSize(65_536);
+            assertThat(address.getNetwork()).isEqualTo(Networks.mainnet());
+        });
+    }
+
+    @Test
+    void theBase58TextIsEncodedAtMostOnce() {
+        byte[] bytes = envelope(PAYLOAD);
+        ByronAddress address = new ByronAddress(bytes);
+
+        String base58 = address.getAddress();
+
+        assertThat(base58).isEqualTo(Base58.encode(bytes));
+        assertThat(address.toBase58()).isSameAs(base58);
+        assertThat(new ByronAddress(base58).toBase58()).isSameAs(base58);
     }
 
     @ParameterizedTest

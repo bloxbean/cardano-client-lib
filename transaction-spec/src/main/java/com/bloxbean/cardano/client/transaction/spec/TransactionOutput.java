@@ -2,9 +2,13 @@ package com.bloxbean.cardano.client.transaction.spec;
 
 import co.nstant.in.cbor.CborException;
 import co.nstant.in.cbor.model.*;
+import com.bloxbean.cardano.client.address.AddressType;
+import com.bloxbean.cardano.client.address.ByronAddress;
+import com.bloxbean.cardano.client.address.util.AddressEncoderDecoderUtil;
 import com.bloxbean.cardano.client.address.util.AddressUtil;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
 import com.bloxbean.cardano.client.common.cbor.CborSpan;
+import com.bloxbean.cardano.client.crypto.Base58;
 import com.bloxbean.cardano.client.exception.AddressExcepion;
 import com.bloxbean.cardano.client.exception.CborDeserializationException;
 import com.bloxbean.cardano.client.exception.CborRuntimeException;
@@ -35,6 +39,7 @@ public class TransactionOutput {
     private static final int INDEFINITE_ARRAY = 0x9f;
     private static final int DEFINITE_PAIR = 0x82;
 
+    @Builder.ObtainVia(method = "getAddress")
     private String address;
     private Value value;
     private byte[] datumHash;
@@ -50,6 +55,12 @@ public class TransactionOutput {
     @EqualsAndHashCode.Exclude
     @ToString.Exclude
     private final DecodedDatum decodedDatum = new DecodedDatum();
+
+    //The bytes of the Byron address this output was decoded with, its address until another is set, and their Base58
+    //text once it is read. Not a ByronAddress: its decoded attributes can take many times the memory of the bytes
+    @Getter(AccessLevel.NONE)
+    @EqualsAndHashCode.Exclude
+    private final DecodedAddress decodedAddress = new DecodedAddress();
 
     //TODO -- Remove later if not required
     //serialize to Alonzo era (legacy) format
@@ -69,6 +80,27 @@ public class TransactionOutput {
         copy.decodedDatum.bytes = decodedDatum.bytes;
         copy.decodedDatum.mapsThatLostPairs = decodedDatum.mapsThatLostPairs;
         return copy;
+    }
+
+    /**
+     * @return the address. The Base58 text of a Byron address this output was decoded with is encoded here and not
+     * when the output is decoded: encoding it is quadratic in the address's length
+     */
+    public String getAddress() {
+        byte[] bytes = decodedAddress.bytes;
+        if (bytes == null)
+            return address;
+        String base58 = decodedAddress.base58;
+        if (base58 == null) {
+            base58 = Base58.encode(bytes);
+            decodedAddress.base58 = base58;
+        }
+        return base58;
+    }
+
+    public void setAddress(String address) {
+        this.address = address;
+        decodedAddress.bytes = null;
     }
 
     //custom setters
@@ -121,7 +153,7 @@ public class TransactionOutput {
     private Map serializePostAlonzo(Function<Value, DataItem> valueWriter) throws AddressExcepion, CborSerializationException {
         Map map = new Map();
 
-        byte[] addressByte = AddressUtil.addressToBytes(address);
+        byte[] addressByte = AddressUtil.addressToBytes(getAddress());
         map.put(new UnsignedInteger(0), new ByteString(addressByte));
 
         if(value == null)
@@ -192,7 +224,7 @@ public class TransactionOutput {
 
     private Array serializeAlonzo(Function<Value, DataItem> valueWriter) throws CborSerializationException, AddressExcepion {
         Array array = new Array();
-        byte[] addressByte = AddressUtil.addressToBytes(address);
+        byte[] addressByte = AddressUtil.addressToBytes(getAddress());
         array.add(new ByteString(addressByte));
 
         if(value == null)
@@ -218,7 +250,12 @@ public class TransactionOutput {
         Optional<byte[]> address = raw.addressBytes();
         if (address.isPresent()) {
             try {
-                output.setAddress(AddressUtil.bytesToAddress(address.get()));
+                if (AddressType.Byron.equals(AddressEncoderDecoderUtil.readAddressType(address.get()))) {
+                    ByronAddress.validate(address.get());
+                    output.decodedAddress.bytes = address.get();
+                } else {
+                    output.setAddress(AddressUtil.bytesToAddress(address.get()));
+                }
             } catch (Exception e) {
                 throw new CborDeserializationException("Bytes cannot be converted to bech32 address", e);
             }
@@ -239,7 +276,7 @@ public class TransactionOutput {
     @Override
     public String toString() {
         return "TransactionOutput{" +
-                "address='" + address + '\'' +
+                "address='" + getAddress() + '\'' +
                 ", value=" + value +
                 ", datumHash=" + (datumHash == null? null : HexUtil.encodeHexString(datumHash)) +
                 ", inlineDatum=" + (inlineDatum == null? null: inlineDatum.toString()) +
@@ -271,5 +308,10 @@ public class TransactionOutput {
         private PlutusData datum;
         private byte[] bytes;
         private List<?> mapsThatLostPairs;
+    }
+
+    private static final class DecodedAddress {
+        private byte[] bytes;
+        private String base58;
     }
 }
