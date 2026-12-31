@@ -1,6 +1,7 @@
 # Nested transactions in QuickTx (CIP-118)
 
-- **Status** Proposed for discussion on 2026-12-25, revised 2026-12-30
+- **Status** Proposed for discussion, revised 2026-12-31
+- **Risk** High. A missing change output can transfer assets to a batcher. An imported order can increase the sponsor's fees and collateral exposure.
 - **Issue** [#766, Dijkstra readiness (W-M2)](https://github.com/bloxbean/cardano-client-lib/issues/766)
 - **Modules** `quicktx`, `function`, `transaction-spec`, `ledger-cbor`
 
@@ -16,9 +17,8 @@ needs from it (negative). A sponsored payment defaults to zero. An order can dec
 through `offer()` and `request()`. A parent may accept the opposite side of the combined orders
 by authorizing the exact exchange. With fixed inputs and outputs, QuickTx derives the delta.
 
-All examples show proposed APIs. This ADR covers the design part of W-M2. The implementation
-dependency on M7b in [transaction model ADR 0004](../../transaction-spec/adr/0004-dijkstra-in-the-transaction-model.md)
-remains in place.
+All Java and YAML examples are proposals. This ADR covers the design part of W-M2.
+The implementation gate in section 8 follows [transaction model ADR 0004](../../transaction-spec/adr/0004-dijkstra-in-the-transaction-model.md).
 
 ## 2. Context
 
@@ -40,9 +40,32 @@ explicitly. Ordinary composition keeps its current era selection.
 This proposal uses cardano-ledger `1445f59d` and the formal specification `15b60af6`. Dijkstra is
 experimental. Recheck these rules at M7b against the release selected for the fork.
 
+### D1. Scope of nested construction
+
+QuickTx constructs and validates a batch supplied by the application. The application chooses
+orders, prices, liquidity and counterparties. The stages below refer to section 8.
+
+| Use case | Ledger capability | Proposed QuickTx support |
+| --- | --- | --- |
+| Fee sponsorship | One parent pays the ADA fee | Stage 1, balanced key payments with a local fee cap |
+| Atomic swaps | Signed bodies can exchange value | Stage 2, complementary orders |
+| Multi-party swaps | Conservation across the entire batch | Stage 2, any number of orders within ledger limits |
+| Minimum ADA sponsorship | One body can fund value in another body's outputs | Stage 3, exact subsidy included before the child signs |
+| DEX aggregation | Ordered children and optional parent liquidity | Stages 2–3 for key orders, stage 4 for supported scripts |
+| Babel fees | A provider can receive tokens and pay ADA | Stage 3, exact token acceptance and separate fee authorization |
+| Script sponsorship | Parent provides fees and collateral for all bodies | Stage 4, subject to local caps and evaluation |
+| Script sharing | Eligible scripts can serve multiple bodies | Stage 4, including CIP-172 output scripts |
+| Guarded settlement | A required parent guard can check the batch | Stage 4, approved guards only |
+| Ordered ledger operations | Child state transitions precede the parent | Preserve order from stage 0. Defer state-dependent certificate and governance operations |
+| Legacy parent scripts | Additional independent parent balance check | Stage 4, compatible batches only. No V1–V3 execution in children |
+
+**Nesting and chaining.** Independent escrow claims can settle atomically in one submission.
+Locking funds and spending the new output requires two submissions. A script in a newly created
+output can be shared under CIP-172 without consuming or referencing that output.
+
 ## 3. Proposed API
 
-### Sponsor a transfer
+### D2. Sponsor a transfer
 
 ```java
 Tx payment = new Tx()
@@ -58,6 +81,7 @@ SignedSubTx signed = quickTxBuilder.composeSubTx(payment)
 SignedSubTx received = SignedSubTx.fromCbor(signed.toCbor());
 TxResult result = quickTxBuilder.composeBatch(received)
     .feePayer(sponsorAddress)
+    .maxFee(Amount.ada(1))
     .withSigner(sponsorSigner)
     .completeAndWait();
 ```
@@ -65,9 +89,11 @@ TxResult result = quickTxBuilder.composeBatch(received)
 Alice's builder selects existing UTxOs, funds Bob's output and returns all change to Alice.
 For a 15 ADA input, Alice gets 5 ADA back. The sponsor selects
 a separate top-level input, pays the fee for the complete batch and receives its own change.
-Here and below, parent signers must support signing the exact encoded batch (section 5).
+The sponsor sets a 1 ADA ceiling for this example. Every nested parent requires a local fee
+limit, supplied on the context or by runtime policy. The limit is never inferred from the
+children. Parent signers must support signing the exact encoded batch (section 5).
 
-### Express a swap without choosing UTxOs
+### D3. Express a swap without choosing UTxOs
 
 ```java
 SignedSubTx sell = quickTxBuilder.composeSubTx(new Tx().from(aliceAddress))
@@ -102,7 +128,7 @@ the whole bundle. Check each output's minimum ADA and value size. Fail if no val
 be built or the actual delta differs from the target. With fixed `collectFrom()` inputs, never
 silently add another input.
 
-### Supply exact inputs and outputs
+### D4. Approve exact inputs and outputs
 
 ```java
 Tx exact = new Tx()
@@ -114,7 +140,7 @@ var prepared = quickTxBuilder.composeSubTx(exact)
     .validTo(expirySlot)
     .prepareExact();
 
-// An automated signer can also check terms supplied independently by the caller.
+// Supply the intended exchange independently of the prepared transaction.
 var expected = SubTxDelta.offer(Amount.asset(xyzUnit, 100))
     .request(Amount.ada(20));
 SignedSubTx sell = prepared.sign(subSignerFrom(aliceAccount), expected);
@@ -123,14 +149,19 @@ SignedSubTx sell = prepared.sign(subSignerFrom(aliceAccount), expected);
 This alternative to the previous example fixes the entire input and output set. Skip automatic
 selection, change insertion, output merging and minimum-ADA adjustments. Reject invalid outputs.
 Resolve the input references and expose the frozen body, ID and `prepared.analyzeBalance()`
-before signing. A signer reviewing the actual inputs, recipients, amounts, validity interval and
-guards can call `prepared.sign(signer)`. The optional expected delta above adds a per-asset check
-for unattended signing. The same delta can pay a different recipient, so always check destinations.
-Reject combining exact mode with automatic offer/request selection.
+before signing. Allow `prepared.sign(signer)` only when every asset balances. For any nonzero
+delta, require `sign(signer, expected)` and reject any mismatch before calling the signer.
+Copying the computed delta into `expected` defeats this check. Omitting Alice's only output
+would offer her entire 5 ADA and 150 XYZ to the batch. An independent check catches that error.
+Always review the inputs, recipients, amounts, validity interval and guards, since the same
+delta can pay a different recipient. Reject automatic offer/request selection in exact mode.
 
-An offer is executable by any batcher that satisfies the signed terms. An expiry limits the
-window for inclusion. Where a specific settlement rule must run, require a top-level guard and
-reject the request if guard support is unavailable. Preparing an offer does not lock an input on chain.
+**Order lifetime.** QuickTx requires a finite `validTo` on every nonzero order, including
+imports, even though the ledger permits an absent upper bound. Any batcher can use the order
+while its signed conditions hold. Expose the input references and expiry on the signed artifact
+for wallet tracking. Signing creates no on-chain lock. To cancel early, spend one of the inputs
+in another confirmed transaction. Cancellation can race settlement. Removing a local order
+does not revoke copies held elsewhere.
 
 ## 4. Batch settlement
 
@@ -143,7 +174,7 @@ QuickTx computes the remainder automatically. It does not discover counterpartie
 | Bob | 25 ADA | 5 ADA + 100 XYZ | +20 | −100 |
 | Aggregate | 30 ADA + 150 XYZ | 30 ADA + 150 XYZ | 0 | 0 |
 
-### Match two offers
+### D5. Match independently signed orders
 
 ```java
 SignedSubTx buy = quickTxBuilder.composeSubTx(new Tx().from(bobAddress))
@@ -153,22 +184,38 @@ SignedSubTx buy = quickTxBuilder.composeSubTx(new Tx().from(bobAddress))
     .withSigner(subSignerFrom(bobAccount))
     .buildAndSign();
 
-var batch = quickTxBuilder.composeBatch(sell, buy);
+var batch = quickTxBuilder.composeBatch(sell, buy)
+    .feePayer(batcherAddress)
+    .maxFee(Amount.ada(1));
 BatchBalance report = batch.analyzeBalance();
-TxResult result = batch.feePayer(batcherAddress)
-    .withSigner(batcherSigner)
-    .complete();
+TxResult result = batch.withSigner(batcherSigner).complete();
 ```
 
 Analysis needs no signer. Report each delta, aggregate surplus and deficit, input availability,
 conflicting spends, the intersection of validity intervals and required guards. An unresolved
 input prevents a complete balance. Never trust amounts supplied alongside imported CBOR.
+Include fee and collateral estimates and applicable limits in `BatchBalance`. Mark any estimate
+that lacks parent inputs, witness counts or evaluation results as incomplete. Recompute with
+the final parent before requesting signatures.
 
 The default sponsorship policy requires a zero aggregate. Reject even a positive surplus,
 including ADA that could cover the fee, unless the parent explicitly accepts and routes it.
 This is a QuickTx policy. The ledger permits a wider range of exchanges in normal mode.
 
-### Let the parent take the other side
+**Three-party swap.** Alice keeps her original order. Bob now requests ABC, and Charlie
+supplies it for XYZ. Each row is an independent signed body with its own spending input.
+
+| Body | Inputs | Outputs | ADA delta | XYZ delta | ABC delta |
+| --- | --- | --- | ---: | ---: | ---: |
+| Alice | 5 ADA + 150 XYZ | 25 ADA + 50 XYZ | −20 | +100 | 0 |
+| Bob | 25 ADA | 5 ADA + 50 ABC | +20 | 0 | −50 |
+| Charlie | 5 ADA + 50 ABC | 5 ADA + 100 XYZ | 0 | −100 | +50 |
+| Aggregate | 35 ADA + 150 XYZ + 50 ABC | 35 ADA + 150 XYZ + 50 ABC | 0 | 0 | 0 |
+
+`composeBatch(alice, bob, charlie)` uses the same sponsorship policy. Removing any row leaves
+an unmatched exchange. The fee payer cannot fill it implicitly.
+
+### D6. Let the parent take the other side
 
 ```java
 Tx parent = new Tx()
@@ -180,6 +227,7 @@ TxResult result = quickTxBuilder.compose(parent)
     .settle(SubTxDelta.offer(Amount.ada(20))
         .request(Amount.asset(xyzUnit, 100)))
     .feePayer(providerAddress)
+    .maxFee(Amount.ada(1))
     .withSigner(providerSigner)
     .complete();
 ```
@@ -219,9 +267,42 @@ requires the parent to balance independently. For payments, the children must th
 other. Reject direct settlement of a nonzero remainder even if the provider approves it.
 See the [ledger checks](https://github.com/IntersectMBO/cardano-ledger/blob/1445f59dc5d3544fe430a2f0bc2085c0298677b4/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs#L393-L412).
 
+### Babel fees and minimum ADA sponsorship
+
+Alice offers 10 XYZ for fee sponsorship. The provider accepts the tokens as compensation and
+pays the ledger fee in ADA. One-sided terms use zero for the absent side.
+
+```java
+SignedSubTx order = quickTxBuilder.composeSubTx(new Tx().from(aliceAddress))
+    .offer(Amount.asset(xyzUnit, 10))
+    .validTo(expirySlot)
+    .withSigner(subSignerFrom(aliceAccount))
+    .buildAndSign();
+
+TxResult result = quickTxBuilder.compose(new Tx().from(providerAddress))
+    .withSubTx(order)
+    .settle(SubTxDelta.request(Amount.asset(xyzUnit, 10)))
+    .feePayer(providerAddress)
+    .maxFee(Amount.ada(1))
+    .withSigner(providerSigner)
+    .complete();
+```
+
+From 5 ADA + 100 XYZ, Alice receives 5 ADA + 90 XYZ. From 10 ADA, the provider receives
+9.7 ADA + 10 XYZ as change after an illustrative 0.3 ADA fee. The provider can route the
+tokens to a separate output if it funds that output's minimum ADA.
+
+**Variant with a subsidy.** Alice also sends 30 XYZ to Bob. Assume Bob's particular output
+requires 2 ADA. Alice specifies 2 ADA + 30 XYZ in `payToAddress()` and adds `.request(Amount.ada(2))`
+to her 10 XYZ offer. Her change is 5 ADA + 60 XYZ. The provider must now authorize
+`SubTxDelta.offer(Amount.ada(2)).request(Amount.asset(xyzUnit, 10))` and receives 7.7 ADA + 10 XYZ
+after the same fee. The 2 ADA counts toward settlement, outside the fee cap. Compute minimum ADA
+from the actual output and protocol parameters before signing. A parent cannot repair a signed
+output below the minimum.
+
 ## 5. Implementation boundaries
 
-### Reuse intent processing and input selection
+### D7. Reuse intent processing and input selection
 
 Keep `compose(tx1, tx2)` on its existing path. `composeSubTx(tx)` offers construction and signing
 without submission, fees or collateral. `composeBatch(...)` creates a minimal parent and uses
@@ -242,7 +323,7 @@ fields, intents and extensions before signing, including any introduced during p
   or change address. Bypass the normal output merging and minimum-ADA top-ups in `OutputBuilders`.
   Validate the resulting outputs instead.
 
-### Freeze twice and preserve the encoding
+### D8. Freeze twice and preserve the encoding
 
 Keep `SubTransaction` as the mutable authoring model. Put the proposed immutable `SignedSubTx`
 in `transaction-spec` so wallets and batchers can exchange it independently of QuickTx.
@@ -253,10 +334,12 @@ A model re-encoding may produce a different ID, as explained in transaction mode
    sub-body and sign its hash. Collect all participant witnesses before handing the child to
    the batcher. Reuse the byte-based `TransactionSigner` and `TransactionBytes` operations where
    supported. Provide an adapter for sub-body signing and leave the existing `TxSigner` contract intact.
-2. On import, require a complete Dijkstra sub-transaction with the correct three-item shape.
-   Validate allowed fields, duplicate keys, hashes and witnesses, including coverage of resolved
-   inputs. A generic top-level decode cannot establish sub-body validity. Use the original spans
-   from `ledger-cbor` and the strict Dijkstra decoding rules planned for M7b.
+2. `SignedSubTx.fromCbor` checks one complete three-item Dijkstra child using original spans
+   from `ledger-cbor` and the strict sub-body rules planned for M7b. Reject forbidden fields,
+   duplicate keys, inconsistent auxiliary data hashes and invalid supplied key signatures.
+   This offline check cannot establish input ownership, unspent status or full script validity.
+   QuickTx resolves inputs and scripts, checks witness coverage and verifies script integrity
+   with the applicable language views and protocol parameters.
 3. Embed each complete signed CBOR item unchanged under parent body key 23, in caller order.
    Use this encoding for fee estimation, evaluation, signing, persistence and submission.
    `TransactionBody.serialize()` currently rebuilds each child. Fee estimation also copies the
@@ -265,23 +348,46 @@ A model re-encoding may produce a different ID, as explained in transaction mode
    their witnesses. Changing even a child witness requires a new parent signature. Accept only
    signers that preserve the frozen body. Verify the final bytes and submit those same bytes.
 
-### Validate availability and reserve inputs
+### D9. Admit only supported bodies
+
+Apply the same rules to locally authored children and imported artifacts at the QuickTx
+boundary, before reporting a delta or selecting parent funds. Reject unsupported features
+with the child ID and field. A ledger-valid encoding alone does not establish support.
+
+| Stage | Permitted child features |
+| --- | --- |
+| 0 | Offline encoding and signature checks only. No batch admission |
+| 1 | Key-controlled spending inputs, plain ADA or multi-asset payment outputs, key witnesses, validity bounds and network ID. Require zero delta |
+| 2–3 | Same fields, including exact and automatic nonzero orders subject to expiry and settlement checks |
+| 4 | Add supported V4 spending, mint and burn, script witnesses, datums, redeemers, integrity hashes, reference inputs and scripts, guards and their arguments, with full accounting and evaluation |
+
+Apply the same accounting restrictions to parent intents in a nested batch, allowing the
+top-level fields needed for that stage. Reject withdrawals, certificates, votes, proposals,
+treasury fields, direct deposits, balance intervals and any other unmodeled field until supported.
+For example, 15 ADA in, 10 ADA out and a 5 ADA donation would appear to leave 5 ADA for the
+batch under payment accounting. Reject the donation before that calculation.
+
+### D10. Validate availability and reserve inputs
 
 [UtxoSupplier.getTxOutput()](../../core-api/src/main/java/com/bloxbean/cardano/client/api/UtxoSupplier.java)
-can return an already spent output. Distinguish a known value from verified membership in the
-current UTxO set. Report unknown availability during analysis. Require an unspent check before
-parent signing and fail clearly if the backend cannot provide one. A later competing spend can
-still cause submission to fail.
+can return an already spent output. Initially resolve its address and confirm the exact
+`(txId, index)` and value in that address's current UTxOs via `getPage()`, paging until found
+or exhausted. A backend with a direct unspent-by-reference query can use it instead. Report
+spent or missing inputs separately from unknown availability (e.g. an incomplete query).
+Require verified availability before parent signing and recheck before submission. Fail on
+unknown status. For a pending predecessor, apply the dependency rules in D15. A later
+competing spend can still cause submission to fail.
 
 Require a nonempty spending set for every body, including the parent. Reject network mismatches,
 incompatible validity windows, expired orders, duplicate child IDs and conflicting spends.
 Exclude child spends from both `UtxoSelectionStrategy` and `UtxoSelector` during parent selection.
-Check explicit inputs too. Keep references and collateral distinct.
+Check explicit inputs too. As a QuickTx policy, keep selected and explicit parent collateral
+disjoint from all spending inputs, even where the [ledger permits overlap](https://github.com/IntersectMBO/cardano-ledger/blob/1445f59dc5d3544fe430a2f0bc2085c0298677b4/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/SubUtxoSpec.hs#L209-L226).
 All inputs must exist before the batch. A body may reference an existing output another body
 spends. No body may spend or reference an output created in the batch. See the
 [ledger input tests](https://github.com/IntersectMBO/cardano-ledger/blob/1445f59dc5d3544fe430a2f0bc2085c0298677b4/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/SubUtxoSpec.hs#L121-L207).
 
-### Balance and verify the parent
+### D11. Balance and verify the parent
 
 Use the fee, change and collateral helpers behind `ScriptBalanceTxProviders` selectively.
 Today `FeeCalculators` can deduct fees from the largest output at the payer's address.
@@ -295,10 +401,19 @@ deduplicating by script hash. Collateral alone incurs no reference-script fee. E
 spend can carry a reference script. Resolve its size or reject the input if unavailable.
 See the [fee tests](https://github.com/IntersectMBO/cardano-ledger/blob/1445f59dc5d3544fe430a2f0bc2085c0298677b4/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/UtxoSpec.hs#L584-L785).
 
+Apply `maxFee` to the full fee written in the parent. When collateral is required, also require
+a locally authorized `maxCollateral`. Bound the actual ADA at risk (collateral inputs less
+collateral return), verify that all collateral tokens return to the authorized owner and
+check any declared total against that calculation. With no return, count the full collateral
+input value. Validate the destination of any return.
+Reject missing or exceeded limits before signing. Show both exposures separately. A higher
+fee or collateral limit never increases settlement authority.
+
 Iterate on mutable parent inputs, change, fee, collateral and evaluation until stable. Bound the
 number of passes and fail on non-convergence. After any extension or callback, recheck settlement,
-destinations, conservation, validity, size, budgets and child bytes before signing. Check the actual
-signed size and fee before submission. If the body needs to change, require fresh parent signatures.
+destinations, conservation, validity, size, budgets, limits and child bytes before signing.
+Recheck the actual signed size, fee, limits and authorizations before submission. If the body
+needs to change, require fresh parent signatures.
 
 The payment equations do not cover every intent. When adding mint, burn, withdrawals, donations,
 direct deposits and proposals, count their effects once. Certificate deposits and refunds require
@@ -308,9 +423,30 @@ For example, registering the same new pool twice can incur only one deposit. Ind
 [formal balance rules](https://github.com/IntersectMBO/formal-ledger-specifications/blob/15b60af624de190ad6c27841377a31dd227d0ec6/src/Ledger/Dijkstra/Specification/Utxo.lagda.md#L332-L382)
 and [ledger accounting](https://github.com/IntersectMBO/cardano-ledger/blob/1445f59dc5d3544fe430a2f0bc2085c0298677b4/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs#L116-L156).
 
-## 6. Later integrations
+## 6. Scripts, plans and workflows
 
-### Plutus V4, guards and evaluators
+### D12. Prepare and evaluate Plutus V4 children
+
+**Sponsored escrow claim.** A child spends a 12 ADA escrow UTxO and pays 12 ADA to the
+beneficiary. The participant resolves the validator by hash, uses the input's inline datum
+and supplies the spending redeemer and any required key witnesses. The child balances at zero.
+The sponsor supplies a separate input, the fee and collateral for the batch.
+
+**Sponsored mint.** A child spends 5 ADA, mints one NFT under a V4 policy and returns 5 ADA
+and the NFT to the issuer. Resolve the policy and supply its minting redeemer in that child.
+The minted unit counts on the consumed side, so the delta is zero. Reject this transaction
+until QuickTx can account for mint and burn.
+
+These children can share a batch with a key payment, another independent claim using the same
+validator, or a parent running its own V4 script. Resolve script material across the batch.
+Each body owns its redeemers, applicable datum witnesses, language views, integrity hash and
+required signatures. Include the parent's own execution in the fee and collateral calculations.
+
+**Choosing budgets before signing.** A participant can supply a budget or estimate one in a
+representative context with an approved margin. Neither guarantees success in the final order.
+For position-sensitive scripts, the batcher and participants can agree on a candidate ordering,
+evaluate the unsigned bodies together and finalize child budgets before collecting signatures.
+If no supported evaluation path is available, reject the script batch.
 
 - Require a batch-capable evaluator for Plutus. A child can require evaluation and parent
   collateral even when the parent has no redeemers. Key results by body scope, redeemer tag and
@@ -324,24 +460,148 @@ and [ledger accounting](https://github.com/IntersectMBO/cardano-ledger/blob/1445
   [CIP-172](https://github.com/cardano-foundation/CIPs/blob/f5edbd86a704225b7782cf172bec9e90e385dd11/CIP-0172/README.md).
   This requires no reference input to the new output. Keep spending datums, redeemers and script
   integrity hashes local to their bodies. Reject incompatible frozen witnesses.
-- Check required top-level guards from both parent and children against the parent's ordered
-  guard set. Preserve each body's arguments. Key and native credentials require an absent datum,
-  Plutus credentials require one. Count key guards when indexing guarding redeemers. Resolve
-  witnesses and parent redeemers only for guards the sponsor accepts. See the
-  [guard checks](https://github.com/IntersectMBO/cardano-ledger/blob/1445f59dc5d3544fe430a2f0bc2085c0298677b4/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs#L325-L334)
-  and [datum rules](https://github.com/IntersectMBO/cardano-ledger/blob/1445f59dc5d3544fe430a2f0bc2085c0298677b4/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs#L474-L508).
 
-### TxPlan, TxFlow and TxStream
+### D13. Distinguish script visibility from settlement authority
 
-- **TxPlan** should distinguish authoring instructions from ordered references to signed CBOR.
-  Use an explicit version or mode that incompatible readers reject. Never replay a plan to
-  reconstruct a signed child. A portable plan can propose terms. Local policy must authorize funding.
-- **TxFlow** should model one submission and one confirmation per batch. Reserve all spends and
-  identify each pending output by its own body ID and local index. Persist the original signed
-  payload and effective validity window. Reconcile uncertain submissions and roll back all effects
-  together. For phase-2 failure, apply collateral effects only. Use separate flow steps for chained spends.
-- **TxStream** should opt into nested aggregation separately from the existing payment-merging
-  planner. Track child IDs across retries and changes in batch membership.
+| V4 script purpose | Visible transaction context |
+| --- | --- |
+| Child spending or minting | Its own body context and position in the batch |
+| Child guarding | Its own body context, without the top-level guard's batch view |
+| Parent spending or minting | The parent's own body context |
+| Parent guarding | Parent context plus ordered child information and the arguments for that guard by body ID |
+
+The [ledger constructs the additional view for top-level guarding](https://github.com/IntersectMBO/cardano-ledger/blob/1445f59dc5d3544fe430a2f0bc2085c0298677b4/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxInfo.hs#L798-L814).
+Sharing a validator does not give a spending script access to another body's context.
+
+**Guarded royalty.** Alice signs an NFT sale before knowing the buyer. She includes the
+royalty guard credential and a datum identifying the NFT, creator and required payment in
+`required_top_level_guards` (key 24). The parent accepts the guard, includes its credential
+in `guards` (key 14), resolves the script and supplies its own guarding redeemer and budget.
+The guard checks payment to the creator across the completed batch and accounts for each sale
+so that one payment cannot satisfy multiple royalties. For a fixed payment Alice can make
+herself, an explicit child output is simpler.
+
+`settle()` checks the parent's local spending authority. The signed guard requirement travels
+with the child and the ledger enforces it even if another batcher assembles the transaction.
+
+Check required top-level guards from both parent and children against the parent's ordered
+guard set. Preserve each body's arguments. Key and native credentials require an absent datum.
+Plutus credentials require one. Count key guards when indexing guarding redeemers. Reject
+missing, unsupported or unauthorized guards before parent signing. See the
+[guard checks](https://github.com/IntersectMBO/cardano-ledger/blob/1445f59dc5d3544fe430a2f0bc2085c0298677b4/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs#L325-L334)
+and [datum rules](https://github.com/IntersectMBO/cardano-ledger/blob/1445f59dc5d3544fe430a2f0bc2085c0298677b4/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs#L474-L508).
+
+### D14. Keep TxPlan instructions separate from signed artifacts
+
+Design each portable Java feature for equivalent TxPlan construction from the outset. Ordinary
+`transaction` plans retain their meaning. Reuse existing payment, input, script and minting
+intents. Proposed modes distinguish a `sub_transaction` from a `nested_transaction`. Require
+incompatible readers to reject the document, including when embedded in a flow.
+
+An unsigned plan can resolve variables, select inputs, compute change and repeat evaluation.
+For example, Alice's runtime resolves her wallet and signs the resulting order locally.
+
+```yaml
+mode: sub_transaction
+transaction:
+  - tx:
+      from_ref: account://alice
+balance:
+  offer: [{unit: "<xyz-unit>", quantity: 100}]
+  request: [{unit: lovelace, quantity: 20000000}]
+context:
+  valid_to_slot: 150000000
+```
+
+The parent plan references the resulting artifact and Bob's matching order in execution order.
+The following placeholders stand for pinned values in an illustrative schema.
+
+```yaml
+mode: nested_transaction
+sub_transactions:
+  - signed_ref: store://orders/alice-sell
+    expected_tx_id: "<alice-body-id>"
+    expected_cbor_hash: "<alice-artifact-digest>"
+  - signed_ref: store://orders/bob-buy
+    expected_tx_id: "<bob-body-id>"
+    expected_cbor_hash: "<bob-artifact-digest>"
+context:
+  fee_payer_ref: account://sponsor
+  max_fee: 1000000  # lovelace
+```
+
+Verify the body ID and complete content digest on resolution. Different witnesses can leave
+the body ID unchanged. A content-addressed reference can supply the digest. Preserve the original
+bytes, fixed inputs and outputs, witnesses, validity bounds and budgets. Never substitute variables
+inside signed content or regenerate a child from an authoring plan.
+
+An imported plan grants no authority. Local policy selects approved resolvers and signers,
+validates each artifact and independently approves spending, settlement, fees and collateral.
+A plan can only tighten local limits. Require independent approval for nonzero exact terms
+even when the document includes an expected delta.
+
+### D15. Treat a nested transaction as one TxFlow submission
+
+| Construction or execution mode | Submissions | Atomic across bodies or steps | Can consume a preceding output? |
+| --- | --- | --- | --- |
+| Ordinary `compose(tx1, tx2)` | One body, one submission | Yes | No |
+| CIP-118 batch | Multiple bodies, one submission | Yes | Only from outside the batch |
+| TxFlow `SEQUENTIAL` | One per transaction step | No | Yes, after confirmation |
+| TxFlow `PIPELINED` | One per transaction step | No | Yes, from prior steps |
+| TxFlow `BATCH` | Build all first, submit separately | No | Yes, from prior steps |
+
+Keep [ChainingMode](../../txflow/src/main/java/com/bloxbean/cardano/client/txflow/ChainingMode.java)
+independent of construction. A nested step has one confirmation lifecycle in any mode.
+Track pending outputs by their exact signed predecessor and index. For a dependent build,
+check against the verified chain inputs plus the ordered, locally validated predecessor
+effects. Before submission, require the predecessor submissions to have succeeded. Reconcile
+uncertain outcomes first. If the runtime cannot establish this dependency, reject the mode
+explicitly. Never treat a predicted output as a verified on-chain UTxO.
+
+Extend the producer's [named output selector](../../txflow/src/main/java/com/bloxbean/cardano/client/txflow/model/FlowOutputSelector.java)
+to bind a child ID and local output index. For example, `settlement` binds `alice_change` to
+Alice's child output 0. A consumer keeps `flow_output: {step: settlement, output: alice_change}`.
+Resolve it to `aliceChildId#0` even when the parent also has output 0. Existing unqualified
+index selectors continue to address the parent.
+
+### D16. Recover by signed identity
+
+Persist the original parent payload, child artifacts (or their exact embedded slices), ordered
+IDs, effective validity interval and input reservations. Coordinate reservations across workflows
+sharing the same store. They cannot prevent an independent wallet from spending the same input.
+Reconcile an uncertain submission before retrying. Recheck availability, expiry, authorization
+and limits before sending any candidate.
+
+| Operation | Bytes to preserve | Signatures required |
+| --- | --- | --- |
+| Resubmit identical transaction | Entire signed batch | Reuse all |
+| Change parent or reorder children | Every retained child, byte for byte | Evaluate the new order and sign the new parent |
+| Change a child body or budget | Unchanged siblings | Rebuild and re-sign the changed child, then sign the new parent |
+
+On rollback, reverse the effects of the entire inclusion and reconcile dependent steps.
+For a confirmed phase-2 failure, record only collateral consumption and any collateral return.
+Do not expose normal parent or child outputs as settled. Reconcile the original orders before
+reusing them, since a failed batch may leave their spending inputs available.
+
+### D17. Opt into nested aggregation in TxStream
+
+Keep the existing payment-merging planner unchanged. A nested planner groups immutable children
+by compatible validity, disjoint spends, size, execution budgets and authorized settlement,
+fees and collateral. Track child IDs across retries and rebatching and detect conflicting
+artifacts for the same ID. Never merge signed outputs. Report invalid candidates individually
+before submission and share the atomic outcome across all members after submission.
+
+### Follow-up ADRs
+
+- **Nested transactions in TxPlan** will specify the schema, versioning, references, local
+  authorization and equivalence tests before the first portable nested feature ships.
+- **Nested transactions in TxFlow and TxStream** will specify selectors, persistence, recovery,
+  reservations and aggregation before workflow integration. Evaluate preparation and signing
+  steps that produce an artifact without submitting a transaction there. Initially applications
+  supply signed children to a submitting step.
+
+Keep detailed evaluator backend contracts with the V4 work. The budget and visibility
+requirements in D12–D13 apply regardless of backend.
 
 ## 7. Alternatives and trade-offs
 
@@ -356,19 +616,37 @@ and [ledger accounting](https://github.com/IntersectMBO/cardano-ledger/blob/1445
 
 ## 8. Rollout and acceptance tests
 
-| Stage | Scope | Evidence required |
+**Entry gate.** W-M2 implementation waits for [ADR 0003 M7b](../../transaction-spec/adr/0003-one-era-aware-ledger-cbor-reader.md)
+as required by ADR 0004. Re-pin the ledger and conformance vectors to the fork release,
+recheck the formal rules and verify strict Dijkstra decoding before stage 0. No stage ships
+as an experimental exception to this gate.
+
+Develop TxPlan support alongside stages 1–4. For each supported portable capability, test
+YAML round trips, rejection by incompatible readers and Java/plan equivalence given identical
+inputs and parameters. Check backward compatibility of ordinary QuickTx, TxPlan and flow paths.
+
+| Test group | Stage and scope | Acceptance evidence |
 | --- | --- | --- |
-| 0 | Encoding and signing | Preserve a ledger-accepted child whose model re-encoding differs through fee estimation, signing and submission. Reject invalid witnesses, forbidden keys and changed child bytes. |
-| 1 | Sponsored key payments | Confirm a batch on a Dijkstra devnet. Test a spent historical output, a spend carrying a reference script and missing parent or child inputs. Reject pre-Dijkstra use. Ordinary composition fixtures stay unchanged. |
-| 2 | Automatic and exact orders | Exercise both sides of the swap, explicit self-payment, request-only selection, unrelated tokens, exact zero change and minimum ADA. Reject duplicate spends and same-batch chaining. Allow a reference to another body's existing spend. |
-| 3 | Exact parent settlement | Reject a one-lovelace mismatch, unexpected asset, fee-only authorization and altered destination. Preserve explicit payments at the fee payer's address. Recheck after extensions. |
-| 4 | Plutus V4 and guards | Test legacy balance, child-only redeemers, identical pointers in two bodies, reordered children, guard indices, missing datums, aggregate limits, collateral and unsupported evaluators. |
-| 5 | Plans and orchestration | Round-trip terms and signed references. Test recovery, rebatching, phase-2 failure and rollback with multiple body IDs. |
+| T0 | 0 · Encoding, signing and plan boundaries | Round-trip ledger-accepted CBOR whose model encoding differs. Reject invalid signatures, forbidden keys and substituted witnesses with the same body ID. |
+| T1 | 1 · Sponsored key payments | Confirm on a Dijkstra devnet with byte-identical children. Reject pre-Dijkstra use, missing spending inputs, spent or unverified references, donations and missing or exceeded fee caps, including fees from scripts on spent inputs. |
+| T2 | 2 · Automatic and exact orders | Match the two- and three-party examples. Check self-payment, request-only selection, unrelated tokens, zero change and minimum ADA. Reject forgotten change, mismatched approval, missing expiry, duplicate spends and same-batch chaining. |
+| T3 | 3 · Parent settlement | Exercise Babel fees and explicit minimum ADA subsidy. Reject a one-lovelace mismatch, unexpected asset, implicit funding or changed destination. Preserve payments at the fee address and recheck after extensions. |
+| T4 | 4 · V4 and guards | Sponsor spending and minting. Mix key and script children, shared validators and parent scripts. Test repeated pointers, reordered children, insufficient budgets, legacy balance, guard success and failure, aggregate limits, collateral caps and unsupported evaluators. Allow references to existing spends. |
+| T5 | 5 · TxFlow | Consume a named child output. Recover exact signed bytes, reconcile uncertain submissions and test all three retry cases, phase-2 failure and rollback across body IDs. |
+| T6 | 6 · Optional workflow extensions | Test deduplication across membership changes and unchanged payment merging. Specify evidence for artifact-producing steps if adopted in the follow-up ADR. |
 
 ## 9. Questions for review
 
-1. Do `offer()` and `request()` make net amounts clear enough alongside explicit payments, or would one balance argument be clearer?
-2. Should unattended exact signing always require independent expected terms or a policy callback?
-3. Is exact parent settlement sufficient initially? Which use cases need bounds or a separate fee payer within the parent?
-4. Should `SignedSubTx` live in `transaction-spec`? Which wallet adapters can guarantee byte preservation?
-5. What backend contract should establish unspent status, and how should sponsors cap fee and collateral exposure?
+- **OQ1** Do `offer()` and `request()` make net amounts clear enough alongside explicit payments, or would one balance argument be clearer?
+- **OQ2** Should an independent policy callback also be able to approve the exact nonzero delta and destinations?
+- **OQ3** Which use cases need bounded settlement or a separate fee payer within the parent?
+- **OQ4** Which wallet adapters can guarantee byte preservation for both signing stages?
+- **OQ5** Should QuickTx calculate a proposed minimum ADA subsidy automatically and present it for approval?
+
+## Revision history
+
+- **2026-12-25** Initial proposal for sponsorship, order construction and parent settlement.
+- **2026-12-30** Added target deltas, exact parent authorization, encoding and ledger constraints.
+- **2026-12-31** Addressed [reviewer1](https://github.com/bloxbean/cardano-client-lib/pull/787#issuecomment-8228160437)
+  and [reviewer2](https://github.com/bloxbean/cardano-client-lib/pull/787#issuecomment-8247204105)
+  feedback on signing, sponsor limits, import checks, use cases and integration boundaries.
