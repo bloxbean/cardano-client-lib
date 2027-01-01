@@ -19,6 +19,7 @@ import com.bloxbean.cardano.client.plutus.spec.PlutusScript;
 import com.bloxbean.cardano.client.spec.Era;
 import com.bloxbean.cardano.client.transaction.spec.MultiAsset;
 import com.bloxbean.cardano.client.transaction.spec.Transaction;
+import com.bloxbean.cardano.client.transaction.spec.Value;
 import com.bloxbean.cardano.client.util.HexUtil;
 import com.bloxbean.cardano.client.util.Tuple;
 import lombok.*;
@@ -54,6 +55,9 @@ public class TxBuilderContext {
 
     @Setter(AccessLevel.NONE)
     private boolean mergeOutputs = true;
+
+    // Non-null only for fee-free children. Select against outputs + delta and return the remainder.
+    private Value subTransactionDelta;
 
     @Getter(AccessLevel.NONE)
     @Setter(AccessLevel.NONE)

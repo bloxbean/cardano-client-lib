@@ -90,7 +90,7 @@ public final class PortableFlowValidator {
                                     + "FlowBindings at execution time",
                             path + ".transaction.variables"));
                 }
-                if (step.getTxPlan().getTxs().size() != 1) {
+                if (!step.getTxPlan().isNestedTransaction() && step.getTxPlan().getTxs().size() != 1) {
                     diagnostics.add(error("TXFLOW_NON_PORTABLE_TXPLAN_CARDINALITY",
                             "A portable step must contain exactly one QuickTx transaction",
                             path + ".transaction"));

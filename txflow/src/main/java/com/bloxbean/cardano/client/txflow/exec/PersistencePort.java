@@ -20,6 +20,9 @@ interface PersistencePort {
     PersistencePort NOOP = new PersistencePort() { };
 
     default void onPrepared(FlowStep step, Transaction transaction) { }
+    default void onBatchPrepared(FlowStep step, BatchSnapshot batch) { }
+    default void onBatchSubmitting(FlowStep step) { }
+    default void onBatchFailed(FlowStep step, BatchSnapshot batch) { }
     default void onSubmitting(FlowStep step, Transaction transaction) { }
     default void onSubmitted(FlowStep step, String transactionHash) { }
     default void onInBlock(FlowStep step, String transactionHash, long blockHeight) { }

@@ -103,6 +103,14 @@ class FlowExecutor {
     private volatile boolean confirmationConfigConfigured;
     private volatile boolean rollbackStrategyConfigured;
     private volatile PersistencePort persistencePort = PersistencePort.NOOP;
+    private BatchRunner.Runtime batches;
+    private Consumer<BatchSnapshot> reserveBatch;
+
+    FlowExecutor withBatches(BatchRunner.Runtime runtime, Consumer<BatchSnapshot> reserve) {
+        this.batches = runtime;
+        this.reserveBatch = reserve;
+        return this;
+    }
 
     /**
      * Create a FlowExecutor with the given supplier interfaces.
@@ -443,6 +451,12 @@ class FlowExecutor {
             throw new FlowExecutionException("Flow validation failed: " + validation.getErrors());
         }
         validateExecutableFlow(flow);
+        if (flow.getSteps().stream().anyMatch(step -> step.hasTxPlan() && step.getTxPlan().isNestedTransaction())) {
+            if (batches == null)
+                throw new FlowExecutionException("Nested steps require explicit runtime authorization");
+            if (settings.getChainingMode() != ChainingMode.SEQUENTIAL)
+                throw new FlowExecutionException("Nested steps require SEQUENTIAL confirmation");
+        }
 
         BooleanSupplier effectiveCancel = cancelCheck != null ? cancelCheck : () -> false;
         return ChainingStrategy.forMode(settings.getChainingMode()).execute(
@@ -1560,6 +1574,13 @@ class FlowExecutor {
                                                  java.util.Map<String, Object> variables, boolean pipelined,
                                                  BooleanSupplier cancelCheck,
                                                  EffectiveFlowExecutionSettings settings) {
+        // Never pass a possibly submitted batch through a fresh-build retry.
+        if (step.hasTxPlan() && step.getTxPlan().isNestedTransaction()) {
+            var runner = new BatchRunner(batches, transactionProcessor, persistencePort, scheduler, listener, reserveBatch);
+            var builder = new QuickTxBuilder(baseUtxoSupplier, protocolParamsSupplier, scriptSupplier, transactionProcessor);
+            return runner.run(step, context, variables, builder, signerRegistry, cancelCheck,
+                    getConfirmationTimeout(settings), getCheckInterval(settings));
+        }
         // Determine retry policy (step-level overrides default)
         RetryPolicy policy = step.hasRetryPolicy() ? step.getRetryPolicy() : settings.getDefaultRetryPolicy();
         return new StepRunner(scheduler, listener).run(step, policy,

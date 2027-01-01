@@ -13,6 +13,7 @@ dependencies {
 
     integrationTestImplementation project(':')
     integrationTestImplementation project(':it-support')
+    integrationTestImplementation project(':txflow')
     integrationTestImplementation project(':backend-modules:blockfrost')
     integrationTestImplementation project(':backend-modules:koios')
     integrationTestImplementation project(':backend-modules:ogmios')

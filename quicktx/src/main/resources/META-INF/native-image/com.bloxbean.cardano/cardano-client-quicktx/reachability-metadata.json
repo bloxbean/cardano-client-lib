@@ -2056,16 +2056,70 @@
       "condition": {
         "typeReached": "com.fasterxml.jackson.databind.ObjectMapper"
       },
+      "type": "com.bloxbean.cardano.client.quicktx.serialization.SignedSubTxRef",
+      "allDeclaredConstructors": true,
+      "allDeclaredFields": true,
+      "methods": [
+        {
+          "name": "expectedCborHash",
+          "parameterTypes": []
+        },
+        {
+          "name": "expectedTxId",
+          "parameterTypes": []
+        },
+        {
+          "name": "signedRef",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "condition": {
+        "typeReached": "com.fasterxml.jackson.databind.ObjectMapper"
+      },
       "type": "com.bloxbean.cardano.client.quicktx.serialization.TransactionDocument",
       "allDeclaredConstructors": true,
       "allDeclaredFields": true,
       "methods": [
+        {
+          "name": "getBalance",
+          "parameterTypes": []
+        },
         {
           "name": "getContext",
           "parameterTypes": []
         },
         {
           "name": "getExtensions",
+          "parameterTypes": []
+        },
+        {
+          "name": "getMaxCollateral",
+          "parameterTypes": []
+        },
+        {
+          "name": "getMode",
+          "parameterTypes": []
+        },
+        {
+          "name": "getRequiredTopLevelKey",
+          "parameterTypes": []
+        },
+        {
+          "name": "getRequiredTopLevelScript",
+          "parameterTypes": []
+        },
+        {
+          "name": "getScriptBudget",
+          "parameterTypes": []
+        },
+        {
+          "name": "getSettle",
+          "parameterTypes": []
+        },
+        {
+          "name": "getSubTransactions",
           "parameterTypes": []
         },
         {
@@ -2081,6 +2135,12 @@
           "parameterTypes": []
         },
         {
+          "name": "setBalance",
+          "parameterTypes": [
+            "com.fasterxml.jackson.databind.JsonNode"
+          ]
+        },
+        {
           "name": "setContext",
           "parameterTypes": [
             "com.bloxbean.cardano.client.quicktx.serialization.TransactionDocument$TxContext"
@@ -2090,6 +2150,48 @@
           "name": "setExtensions",
           "parameterTypes": [
             "java.util.Map"
+          ]
+        },
+        {
+          "name": "setMaxCollateral",
+          "parameterTypes": [
+            "com.fasterxml.jackson.databind.JsonNode"
+          ]
+        },
+        {
+          "name": "setMode",
+          "parameterTypes": [
+            "java.lang.String"
+          ]
+        },
+        {
+          "name": "setRequiredTopLevelKey",
+          "parameterTypes": [
+            "java.lang.String"
+          ]
+        },
+        {
+          "name": "setRequiredTopLevelScript",
+          "parameterTypes": [
+            "com.fasterxml.jackson.databind.JsonNode"
+          ]
+        },
+        {
+          "name": "setScriptBudget",
+          "parameterTypes": [
+            "com.fasterxml.jackson.databind.JsonNode"
+          ]
+        },
+        {
+          "name": "setSettle",
+          "parameterTypes": [
+            "com.fasterxml.jackson.databind.JsonNode"
+          ]
+        },
+        {
+          "name": "setSubTransactions",
+          "parameterTypes": [
+            "java.util.List"
           ]
         },
         {
@@ -2278,6 +2380,10 @@
           "parameterTypes": []
         },
         {
+          "name": "getMaxFee",
+          "parameterTypes": []
+        },
+        {
           "name": "getRequiredSigners",
           "parameterTypes": []
         },
@@ -2333,6 +2439,12 @@
           "name": "setFeePayerRef",
           "parameterTypes": [
             "java.lang.String"
+          ]
+        },
+        {
+          "name": "setMaxFee",
+          "parameterTypes": [
+            "com.fasterxml.jackson.databind.JsonNode"
           ]
         },
         {

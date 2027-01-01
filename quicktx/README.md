@@ -2,8 +2,8 @@
 
 Simple high-level API for creating and sending transactions. The QuickTx module provides two main approaches for transaction building:
 
-1. **Direct API**: Programmatic transaction building using `Tx` and `ScriptTx` objects
-2. **TxPlan YAML**: Configuration-driven transactions with YAML serialization
+1. Use the **direct API** to build payments and script transactions with `Tx`.
+2. Use **TxPlan YAML** to describe transactions in a portable document.
 
 ## QuickTx API Usage
 
@@ -18,9 +18,11 @@ Tx tx = new Tx()
     .payToAddress("addr_test1_receiver", Amount.ada(5));
 
 // Script transaction with datum
-ScriptTx scriptTx = new ScriptTx()
-    .payToContract("addr_test1_contract", Amount.ada(10), datum)
-    .collectFrom("utxo_txhash#0", redeemer);
+Tx spend = new Tx()
+    .from(senderAddress)
+    .collectFrom(scriptUtxo, redeemer)
+    .attachSpendingValidator(validator)
+    .payToContract(contractAddress, Amount.ada(10), datum);
 ```
 
 ### Using QuickTxBuilder
@@ -36,6 +38,264 @@ TxResult result = builder
     .withSigner(SignerProviders.signerFrom(account))
     .completeAndWait();
 ```
+
+### Offline Dijkstra children
+
+The [nested transaction API](adr/nested-transactions.md) is experimental and intended for local
+devnets. Start with a plain payment funded by a payment key. It uses the configured UTxO
+supplier and protocol parameters to select inputs and return change. An exact payment needs no
+change output. The child pays no fee and cannot be submitted independently.
+
+```java
+Tx payment = new Tx().from(alice.baseAddress()).payToAddress(bobAddress, Amount.ada(10));
+TxPlan plan = TxPlan.subTransaction(payment).validTo(expirySlot);
+SignedSubTx child = builder.composeSubTx(plan)
+    .withSigner(SignerProviders.subSignerFrom(alice))
+    .buildAndSign();
+```
+
+For direct use, `builder.composeSubTx(payment).validTo(expirySlot)` builds the same child.
+Use `TxPlan.from(plan.toYaml())` to restore the unsigned instructions. A portable plan can also
+use a local account reference. Resolve it with `.withSignerRegistry(registry)` and supply the
+byte signer explicitly. A fixed `collect_from` input is looked up by hash and index even if the
+Java caller supplied a UTxO with values.
+
+```yaml
+mode: sub_transaction
+context:
+  valid_to_slot: 150000000
+transaction:
+  - tx:
+      from_ref: account://alice
+      intents:
+        - type: payment
+          address: addr_test1_receiver
+          amounts:
+            - unit: lovelace
+              quantity: 10000000
+```
+
+With TxFlow, `FlowExecutionContext.materializeSubTx(plan, flow, result)` resolves named
+`flow_output` inputs from a completed flow into a fresh plan. A child cannot be a standalone
+submission step or a TxStream work item.
+
+Exchange the signed bytes separately from the plan. Use
+`SignedSubTx.fromCbor(bytes, expectedTxId, expectedCborHash)` with independently pinned values.
+The ID identifies the original body, while the CBOR hash also covers witnesses. Import checks
+signatures and a restricted set of encodings. It cannot establish ownership, balance
+or unspent status.
+
+### Offline fee sponsorship
+
+A sponsor can assemble a Dijkstra parent when signed children balance in aggregate. Supply the current slot, the fee payer and the local fee ceiling explicitly.
+The builder returns the signed CBOR bytes. Keep those bytes unchanged.
+
+```java
+byte[] batch = builder.composeBatch(child)
+    .currentSlot(currentSlot)
+    .feePayer(sponsor.baseAddress())
+    .maxFee(Amount.ada(1))
+    .withSigner(bytes -> TransactionSigner.INSTANCE.sign(bytes, sponsor.hdKeyPair()))
+    .buildAndSign();
+```
+
+The builder checks the children against the local UTxO supplier, selects separate sponsor
+inputs, returns all change to the payer and prices the encoded batch with one sponsor witness.
+The parent inherits the intersection of the validity windows. When an input carries a
+reference script, configure a script supplier, the Dijkstra fee tiers and
+`.maxRefScriptSizePerTx(bytes)` with the network's protocol parameter 35. The build fails
+if script size or input availability cannot be established. Use a supplier that reports the
+current UTxOs, including reference script hashes, and supports paging by exact address.
+
+For a portable plan, pin each signed artifact in order. Only the runtime resolves the
+references. A plan can tighten the fee limit and constrain the payer. It cannot authorize
+either on its own.
+
+```java
+TxPlan plan = TxPlan.nestedTransaction(SignedSubTxRef.of("store://alice", child))
+    .feePayer(sponsor.baseAddress())
+    .maxFee(BigInteger.valueOf(500000));
+
+String yaml = plan.toYaml();
+byte[] batch = builder.composeBatch(TxPlan.from(yaml), approvedStore::readBytes)
+    .currentSlot(currentSlot)
+    .feePayer(sponsor.baseAddress())
+    .maxFee(Amount.ada(1))
+    .withSigner(bytes -> TransactionSigner.INSTANCE.sign(bytes, sponsor.hdKeyPair()))
+    .buildAndSign();
+```
+
+The YAML below uses illustrative hashes. Replace both with the values pinned for the artifact.
+
+```yaml
+mode: nested_transaction
+sub_transactions:
+  - signed_ref: store://alice
+    expected_tx_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    expected_cbor_hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+context:
+  fee_payer: addr_test1_sponsor
+  max_fee: 500000
+```
+
+A plan may supply one `tx` with only `collect_from` inputs to fix the sponsor UTxOs.
+Use `FlowExecutionContext.materializeBatch(plan, flow, result)` to resolve named inputs from
+a completed TxFlow before calling `composeBatch`. The builder independently checks the live
+UTxOs. A fee cap alone authorizes no settlement.
+
+### Orders and parent settlement
+
+A positive delta leaves value for the other bodies. A negative delta requests value from them.
+Omit both terms for a balanced child. For an order with automatic selection and change, use
+a finite expiry and specify the intended exchange independently of any explicit payments.
+
+```java
+TxPlan order = TxPlan.subTransaction(new Tx().from(alice.baseAddress()))
+    .offer(Amount.asset(xyzUnit, 100))
+    .request(Amount.ada(20))
+    .validTo(expirySlot);
+SignedSubTx sell = builder.composeSubTx(TxPlan.from(order.toYaml()))
+    .withSigner(SignerProviders.subSignerFrom(alice)).buildAndSign();
+```
+
+For fixed inputs and outputs, use `TxPlan.subTransaction(tx).exact().validTo(expirySlot)`
+with `builder.composeSubTx(plan).prepareExact()`. Supply only `collectFrom` and payment
+intents. Review the frozen bytes and `analyzeBalance()`. Call `sign(signer, expectedDelta)`
+with independently approved terms. Exact mode adds no change or minimum ADA.
+
+If a buyer signs an offsetting order, pass both children to `composeBatch(sell, buy)`.
+The sponsor pays only the fee. To accept Alice's offer directly, the provider must approve
+the opposite net amounts in addition to the fee.
+
+```java
+SubTxDelta terms = SubTxDelta.ZERO.offer(Amount.ada(20)).request(Amount.asset(xyzUnit, 100));
+var batch = builder.composeBatch(sell).currentSlot(currentSlot)
+    .feePayer(provider.baseAddress()).maxFee(Amount.ada(1));
+BatchBalance report = batch.analyzeBalance();
+byte[] signed = batch.settle(terms)
+    .withSigner(SignerProviders.subSignerFrom(provider)).buildAndSign();
+```
+
+Use `.parent(tx)` to approve specific parent inputs, payments or a different change address.
+The provider also pays the fee. A nested plan's `.settle(terms)` constrains the exchange.
+It cannot replace local approval. In YAML use top-level `balance` for the child and `settle`
+for the parent, each with arrays of `offer` and/or `request` amounts. Fixed orders use
+`balance: {exact: true}`.
+
+### Plutus scripts and guards
+
+A child can spend fixed script inputs with inline datums and mint under V4 policies.
+Include a signing key input. Use `.scriptBudget(memory, steps)` before signing. This budget
+applies to **each** redeemer. A validator can serve several purposes. Supply it inline,
+through `Tx.readFrom(...)` on an existing UTxO or on a new output under CIP-172.
+A new output carrying a script needs no reference input.
+
+The parent requires `.withEvaluator(evaluator)` and a local cap such as
+`.maxCollateral(Amount.ada(3))`. The entire selected ADA-only collateral UTxO is at risk.
+The evaluator receives the final ordered batch. Return one usage per body, redeemer tag
+and index. A null child index identifies the parent. Missing, duplicate or over-budget
+results stop signing. See [YanoDijkstraIT](src/it/java/com/bloxbean/cardano/client/quicktx/YanoDijkstraIT.java)
+for a Yano adapter.
+
+| Child requirement | Local parent approval |
+| --- | --- |
+| `.requireTopLevelKey(hash)` | `.approveKeyGuard(hash)` for the sponsor payment key |
+| `.requireTopLevelScript(hash, argument)` | `.approveScriptGuard(script, redeemer, memory, steps)` for the matching V4 script |
+
+Each child may require one guard. A batch may combine one key guard and one script guard.
+In YAML use `required_top_level_key` or `required_top_level_script: {hash: "...", argument_cbor: "..."}`,
+`script_budget: {memory: 100000, steps: 10000000}` and `max_collateral` in lovelace.
+
+A parent can mint under one inline V3 or V4 policy. Use `Tx.mintAsset(script, asset, redeemer)`
+and approve the exact intent and budget with `.parent(tx, memory, steps)`. For a portable plan,
+use `.addTransaction(tx).scriptBudget(memory, steps)` and repeat local approval at runtime.
+Use explicit payments to route minted assets. A V3 parent must balance independently.
+A V4 parent may supply an approved child request through `.settle(terms)`. Parent minting and
+a script guard cannot currently be combined.
+
+### Sequential TxFlow
+
+A nested step submits the whole signed batch once. Use a pinned `nested_transaction` plan
+in `FlowStep.withTxPlan` or under the step's `transaction` in portable TxFlow v1 YAML.
+
+```java
+var step = FlowStep.builder("settlement")
+    .withTxPlan(TxPlan.nestedTransaction(SignedSubTxRef.of("store://alice", child)))
+    .bindOutput("alice_change", FlowOutputSelector.child(child.getTxId(), 1))
+    .build();
+var flow = TxFlow.builder("payments").addStep(step).build();
+var engine = FlowEngine.builder(backend).executor(workers).maintenanceExecutor(maintenance)
+    .store(store)
+    .nestedTransactions(approvedStore::readBytes, (id, batch) -> batch
+        .feePayer(sponsor.baseAddress()).maxFee(Amount.ada(1))
+        .withSigner(SignerProviders.subSignerFrom(sponsor)))
+    .build();
+var result = engine.executeSync(FlowExecutionRequest.builder(flow).build());
+```
+
+Use the child's actual local output index. The example assumes payment at index 0 and change
+at 1. In YAML use `select: {child_id: "<child-id>", output_index: 1}`. Omitting `child_id`
+selects a parent output. A dependent step waits for confirmation and explicit phase-two success.
+Only sequential execution is supported. TxStream rejects nested work items.
+
+### TxFlow recovery
+
+The engine records signed bytes and input reservations before submission when a store is
+configured. If submission is uncertain, `engine.recover(...)` checks the signed identity and
+requires an explicit on-chain outcome. An absent batch requires reconciliation. There is no
+automatic replay. Keep the original bytes and recheck availability, expiry and approvals.
+
+For application-managed submission, use `BatchSnapshot.capture(signed)` from TxFlow.
+Persist `snapshot.payload()` and reserve `snapshot.reservations()` before submission. Verify stored bytes on restart with
+`BatchSnapshot.recover(payload, resolver)`. An inline payload accepts a null resolver.
+A missing parent leaves the outcome unknown. Reconcile it before retrying.
+For confirmed transactions, `consumedInputs(backend)` returns normal spends on success
+or collateral alone on phase-two failure.
+
+```java
+var bindings = Map.of("alice_change", new TransactionInput(sell.getTxId(), 0));
+TxPlan resolved = snapshot.materialize("settlement", bindings, nextPlan, backend);
+```
+
+The next plan uses `flow_output: {step: settlement, output: alice_change}`. Bind the actual
+output index within the selected child or parent. The snapshot checks confirmation and current
+availability. Keep tracking rollbacks and competing spends.
+
+#### Run the nested transaction tests on Yano
+
+Extract the JVM ZIP from [Yano 0.1.0-pre23](https://github.com/bloxbean/yano/releases/tag/v0.1.0-pre23)
+into a fresh directory. From the directory containing `yano.jar`, start a private Dijkstra
+devnet with Java 25. The HTTP API listens on loopback. Yano also needs a free node port
+(17337 below) for block production.
+
+```sh
+java -Xmx768m -Dquarkus.profile=devnet-dijkstra -Dquarkus.http.host=127.0.0.1 \
+  -Dquarkus.http.port=17070 -Dyano.server.port=17337 \
+  -Dyano.block-producer.script-evaluator=julc -jar yano.jar
+```
+
+Use JuLC for nested evaluation. The default Scalus evaluator in pre23 rejected these batches.
+Once Yano is producing blocks, run the following from the CCL root in another terminal
+with Java 17. Use `--rerun` to run against the current chain even if Gradle has cached a result.
+
+```sh
+YANO_DIJKSTRA_PORT=17070 ./gradlew :quicktx:integrationTest --tests '*YanoDijkstraIT' --rerun
+```
+
+The tests skip when `YANO_DIJKSTRA_PORT` is unset. Each case waits outside the epoch
+transition window because the pre23 mempool may return HTTP 503 while catching up.
+They fund fresh accounts through the local
+faucet and use the Blockfrost backend to submit the exact signed bytes and check confirmed
+parent and child IDs, fees and UTxOs. They cover a two-child YAML plan, an externally encoded
+child with reversed body keys, and the fee for a reference script on a spent input. The
+script test uses the pre23 devnet limit of 204,800 bytes. A competing spend test verifies
+that Yano rejects the whole stale batch and that the unaffected child can still settle
+with its original signature. The suite also covers a token swap, an ADA subsidy in exchange
+for tokens, both guard types, combined spending and minting, V3 and V4 parent minting, changed
+budgets, reordered children, CIP-172 and sequential YAML flows with named child outputs.
+For a V4 script on an existing reference input the test checks fee sizing and JuLC evaluation
+only. The pre23 block producer tries to measure that script with a Conway decoder and drops the
+transaction. Stop Yano with Ctrl+C when done.
 
 ### Stake deposit refunds
 
@@ -324,7 +584,7 @@ transaction:
 
 ### Script Attachments in YAML
 
-Use the unified `tx` format for script operations. The legacy `scriptTx` YAML form is not supported.
+Use the unified `tx` format for script operations.
 
 ```yaml
 version: 1.0

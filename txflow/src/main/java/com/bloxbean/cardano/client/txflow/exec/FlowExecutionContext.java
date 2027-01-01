@@ -4,6 +4,11 @@ import com.bloxbean.cardano.client.api.model.Utxo;
 import com.bloxbean.cardano.client.transaction.spec.TransactionInput;
 import com.bloxbean.cardano.client.txflow.result.FlowStepResult;
 import com.bloxbean.cardano.client.txflow.FlowStep;
+import com.bloxbean.cardano.client.txflow.TxFlow;
+import com.bloxbean.cardano.client.txflow.result.FlowResult;
+import com.bloxbean.cardano.client.quicktx.intent.CollectFromIntent;
+import com.bloxbean.cardano.client.quicktx.intent.ScriptCollectFromIntent;
+import com.bloxbean.cardano.client.quicktx.intent.UtxoRef;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlan;
 
 import java.util.*;
@@ -51,6 +56,73 @@ public class FlowExecutionContext {
         this.flowId = flowId;
         this.executionId = Objects.requireNonNull(executionId, "executionId");
         this.variables = new ConcurrentHashMap<>(variables != null ? variables : Collections.emptyMap());
+    }
+
+    /**
+     * Resolve a child plan's named inputs from a completed flow for subsequent offline signing.
+     * The result supplies references only. QuickTx resolves their values from its own UTxO view.
+     * No step is added and no transaction is submitted.
+     */
+    public static TxPlan materializeSubTx(TxPlan plan, TxFlow flow, FlowResult result) {
+        plan.getSubTransaction();
+        return materializeInputs(plan, flow, result);
+    }
+
+    /** Resolve named sponsor inputs for offline construction. Signed children retain their original pins. */
+    public static TxPlan materializeBatch(TxPlan plan, TxFlow flow, FlowResult result) {
+        plan.getSubTransactions();
+        return materializeInputs(plan, flow, result);
+    }
+
+    private static TxPlan materializeInputs(TxPlan plan, TxFlow flow, FlowResult result) {
+        if (!result.isSuccessful() || !flow.getId().equals(result.getFlowId()))
+            throw new IllegalArgumentException("Expected a completed result for flow " + flow.getId());
+        var context = new FlowExecutionContext(flow.getId(), flow.getVariables());
+        var materializer = new TxPlanExecutionMaterializer();
+        var spent = new HashSet<TransactionInput>();
+        for (var step : result.getStepResults())
+            spent.addAll(step.getSpentInputs());
+        for (String id : materializer.referencedStepIds(plan)) {
+            var producer = flow.getStep(id).orElseThrow(() -> new FlowExecutionException("Unknown step " + id));
+            var completed = result.getStepResult(id).filter(FlowStepResult::isSuccessful)
+                    .orElseThrow(() -> new FlowExecutionException("Missing completed result for " + id));
+            var indices = new HashMap<String, Integer>();
+            indices.put(completed.getTransactionHash(), 0);
+            if (producer.hasTxPlan() && producer.getTxPlan().isNestedTransaction())
+                producer.getTxPlan().getSubTransactions().forEach(ref ->
+                        indices.put(ref.expectedTxId().toLowerCase(Locale.ROOT), 0));
+            for (Utxo output : completed.getOutputUtxos()) {
+                var index = indices.computeIfPresent(output.getTxHash(), (hash, count) -> count + 1);
+                if (index == null || output.getOutputIndex() != index - 1)
+                    throw new FlowExecutionException("Output does not match the completed transaction for " + id);
+            }
+            context.recordStepResult(producer, completed);
+        }
+        TxPlan copy = materializer.materialize(plan, flow.getVariables(), context);
+        if (copy.getTxs().isEmpty())
+            return copy;
+        for (var intent : copy.getTxs().get(0).getIntentions()) {
+            List<UtxoRef> refs;
+            if (intent instanceof CollectFromIntent collect)
+                refs = collect.getUtxoRefs();
+            else if (intent instanceof ScriptCollectFromIntent collect)
+                refs = collect.getUtxoRefs();
+            else
+                continue;
+            if (refs == null)
+                throw new FlowExecutionException("Expected fixed input references");
+            for (var ref : refs) {
+                if (spent.contains(new TransactionInput(ref.getTxHash(), ref.asIntOutputIndex())))
+                    throw new FlowExecutionException("Input was already spent in the flow");
+            }
+        }
+        return copy;
+    }
+
+    static TxPlan materializeConfirmed(String stepId, Map<String, Utxo> outputs, TxPlan next) {
+        var context = new FlowExecutionContext(stepId);
+        outputs.forEach((name, utxo) -> context.namedOutputs.put(context.outputKey(stepId, name), utxo));
+        return new TxPlanExecutionMaterializer().materialize(next, Map.of(), context);
     }
 
     String getExecutionId() {
@@ -118,7 +190,10 @@ public class FlowExecutionContext {
         recordStepResult(step.getId(), result);
         if (result != null && result.isSuccessful()) {
             step.getOutputBindings().forEach((name, selector) -> {
-                List<Utxo> selected = selector.select(result.getOutputUtxos());
+                var outputs = result.getOutputUtxos();
+                if (step.hasTxPlan() && step.getTxPlan().isNestedTransaction() && selector.getChildId() == null)
+                    outputs = outputs.stream().filter(u -> result.getTransactionHash().equals(u.getTxHash())).toList();
+                List<Utxo> selected = selector.select(outputs);
                 if (selected.size() == 1) {
                     namedOutputs.put(outputKey(step.getId(), name), selected.get(0));
                 }

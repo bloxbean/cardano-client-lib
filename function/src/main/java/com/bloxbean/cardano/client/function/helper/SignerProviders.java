@@ -10,12 +10,18 @@ import com.bloxbean.cardano.client.transaction.spec.Transaction;
 import com.bloxbean.cardano.hdwallet.Wallet;
 import com.bloxbean.cardano.client.api.model.WalletUtxo;
 
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
  * Provides helper methods to get TxSigner function to sign a <code>{@link Transaction}</code> object
  */
 public class SignerProviders {
+
+    /** Sign the original encoded sub-transaction with the account's payment key. */
+    public static UnaryOperator<byte[]> subSignerFrom(Account account) {
+        return bytes -> TransactionSigner.INSTANCE.sign(bytes, account.hdKeyPair());
+    }
 
     /**
      * Function to sign a transaction using one or more <code>Account</code>

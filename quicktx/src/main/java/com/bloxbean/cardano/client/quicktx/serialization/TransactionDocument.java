@@ -6,6 +6,9 @@ import com.bloxbean.cardano.client.quicktx.intent.TxScriptAttachmentIntent;
 import com.bloxbean.cardano.client.quicktx.extension.ExtensionMetadata;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -27,6 +30,35 @@ public class TransactionDocument {
 
     @JsonProperty("version")
     private String version = "1.0";
+
+    @JsonSetter(nulls = Nulls.FAIL)
+    private String mode;
+
+    @JsonSetter(nulls = Nulls.FAIL)
+    private JsonNode balance;
+
+    @JsonSetter(nulls = Nulls.FAIL)
+    private JsonNode settle;
+
+    @JsonProperty("required_top_level_key")
+    @JsonSetter(nulls = Nulls.FAIL)
+    private String requiredTopLevelKey;
+
+    @JsonProperty("required_top_level_script")
+    @JsonSetter(nulls = Nulls.FAIL)
+    private JsonNode requiredTopLevelScript;
+
+    @JsonProperty("script_budget")
+    @JsonSetter(nulls = Nulls.FAIL)
+    private JsonNode scriptBudget;
+
+    @JsonProperty("max_collateral")
+    @JsonSetter(nulls = Nulls.FAIL)
+    private JsonNode maxCollateral;
+
+    @JsonProperty("sub_transactions")
+    @JsonSetter(nulls = Nulls.FAIL, contentNulls = Nulls.FAIL)
+    private List<SignedSubTxRef> subTransactions;
 
     @JsonProperty("variables")
     @JsonInclude(JsonInclude.Include.NON_EMPTY)  // Don't show if empty
@@ -133,6 +165,10 @@ public class TransactionDocument {
 
         @JsonProperty("fee_payer_ref")
         private String feePayerRef;
+
+        @JsonProperty("max_fee")
+        @JsonSetter(nulls = Nulls.FAIL)
+        private JsonNode maxFee;
 
         @JsonProperty("collateral_payer")
         private String collateralPayer;

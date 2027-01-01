@@ -648,6 +648,8 @@ public class CostModelUtil {
             languageKey = "PlutusV2";
         } else if (language == Language.PLUTUS_V3) {
             languageKey = "PlutusV3";
+        } else if (language == Language.PLUTUS_V4) {
+            languageKey = "PlutusV4";
         }
 
         if (protocolParams.getCostModelsRaw() != null) {

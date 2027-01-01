@@ -49,7 +49,9 @@ class TxFlowConformanceFixturesTest {
         assertEquals("https://cardano-client.dev/schemas/txflow/v1",
                 schema.path("$id").asText());
         assertEquals("https://cardano-client.dev/schemas/txplan/v1#/$defs/transaction",
-                schema.at("/$defs/step/properties/transaction/$ref").asText());
+                schema.at("/$defs/step/properties/transaction/oneOf/0/$ref").asText());
+        assertEquals("https://cardano-client.dev/schemas/txplan/v1",
+                schema.at("/$defs/step/properties/transaction/oneOf/1/$ref").asText());
         assertEquals("array",
                 schema.at("/$defs/step/properties/funding_from/type").asText());
         JsonNode catalog = mapper.readTree(resource("/txflow-diagnostic-codes.json"));

@@ -23,11 +23,17 @@ public final class FlowOutputSelector {
     }
 
     private final Integer outputIndex;
+    private final String childId;
     private final Expect expect;
 
     private FlowOutputSelector(Integer outputIndex, Expect expect) {
+        this(outputIndex, expect, null);
+    }
+
+    private FlowOutputSelector(Integer outputIndex, Expect expect, String childId) {
         this.outputIndex = outputIndex;
         this.expect = expect;
+        this.childId = childId;
     }
 
     /**
@@ -42,13 +48,24 @@ public final class FlowOutputSelector {
         return new FlowOutputSelector(index, Expect.EXACTLY_ONE);
     }
 
+    /** Select an output by signed child ID and its body-local index. */
+    public static FlowOutputSelector child(String transactionId, int index) {
+        if (transactionId == null || !transactionId.matches("[0-9a-f]{64}") || index < 0)
+            throw new IllegalArgumentException("Expected a child transaction ID and nonnegative output index");
+        return new FlowOutputSelector(index, Expect.EXACTLY_ONE, transactionId);
+    }
+
+    public String getChildId() {
+        return childId;
+    }
+
     /**
      * Returns an equivalent immutable selector requiring exactly one result.
      *
      * @return exactly-one selector
      */
     public FlowOutputSelector expectExactlyOne() {
-        return new FlowOutputSelector(outputIndex, Expect.EXACTLY_ONE);
+        return new FlowOutputSelector(outputIndex, Expect.EXACTLY_ONE, childId);
     }
 
     /**
@@ -79,7 +96,10 @@ public final class FlowOutputSelector {
      */
     public List<Utxo> select(List<Utxo> outputs) {
         List<Utxo> selected;
-        if (outputIndex == null) {
+        if (childId != null) {
+            selected = outputs.stream().filter(u -> childId.equals(u.getTxHash())
+                    && u.getOutputIndex() == outputIndex).toList();
+        } else if (outputIndex == null) {
             selected = List.copyOf(outputs);
         } else if (outputIndex < outputs.size()) {
             selected = List.of(outputs.get(outputIndex));

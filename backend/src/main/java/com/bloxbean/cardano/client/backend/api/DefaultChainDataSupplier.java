@@ -54,6 +54,7 @@ public class DefaultChainDataSupplier implements ChainDataSupplier {
                 .blockHash(tx.getBlock())
                 .blockTime(tx.getBlockTime())
                 .slot(tx.getSlot())
+                .validContract(txHash.equals(tx.getHash()) ? tx.getValidContract() : null)
                 .build());
     }
 }

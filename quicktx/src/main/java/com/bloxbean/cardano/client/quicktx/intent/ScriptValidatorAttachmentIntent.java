@@ -3,7 +3,13 @@ package com.bloxbean.cardano.client.quicktx.intent;
 import com.bloxbean.cardano.client.function.TxBuilder;
 import com.bloxbean.cardano.client.function.exception.TxBuildException;
 import com.bloxbean.cardano.client.plutus.blueprint.model.PlutusVersion;
-import com.bloxbean.cardano.client.plutus.spec.*;
+import com.bloxbean.cardano.client.plutus.spec.PlutusScript;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV1Script;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV2Script;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV4Script;
+import com.bloxbean.cardano.client.plutus.spec.RedeemerTag;
+import com.bloxbean.cardano.client.plutus.util.PlutusUtil;
 import com.bloxbean.cardano.client.quicktx.IntentContext;
 import com.bloxbean.cardano.client.quicktx.ScriptRef;
 import com.bloxbean.cardano.client.quicktx.serialization.VariableResolver;
@@ -75,6 +81,7 @@ public class ScriptValidatorAttachmentIntent implements TxScriptAttachmentIntent
             if (script instanceof PlutusV1Script) return PlutusVersion.v1;
             if (script instanceof PlutusV2Script) return PlutusVersion.v2;
             if (script instanceof PlutusV3Script) return PlutusVersion.v3;
+            if (script instanceof PlutusV4Script) return PlutusVersion.v4;
         }
         return scriptVersion;
     }
@@ -167,20 +174,9 @@ public class ScriptValidatorAttachmentIntent implements TxScriptAttachmentIntent
 
     private PlutusScript resolveScript() {
         if (script != null) return script;
-        if (scriptVersion == PlutusVersion.v1)
-            return PlutusV1Script.builder()
-                .cborHex(scriptHex)
-                .build();
-        if (scriptVersion == PlutusVersion.v2)
-            return PlutusV2Script.builder()
-                .cborHex(scriptHex)
-                .build();
-        if (scriptVersion == PlutusVersion.v3)
-            return PlutusV3Script.builder()
-                .cborHex(scriptHex)
-                .build();
-
-        throw new IllegalStateException("Invalid script version: " + scriptVersion);
+        if (scriptVersion == null)
+            throw new IllegalStateException("Invalid script version: null");
+        return PlutusUtil.getPlutusScript(scriptHex, scriptVersion);
     }
 
     @JsonIgnore
@@ -213,14 +209,14 @@ public class ScriptValidatorAttachmentIntent implements TxScriptAttachmentIntent
     }
 
     // Factory helper
-    public static ScriptValidatorAttachmentIntent of(com.bloxbean.cardano.client.plutus.spec.RedeemerTag role, PlutusScript script) {
+    public static ScriptValidatorAttachmentIntent of(RedeemerTag role, PlutusScript script) {
         return ScriptValidatorAttachmentIntent.builder()
                 .role(role)
                 .script(script)
                 .build();
     }
 
-    public static ScriptValidatorAttachmentIntent of(com.bloxbean.cardano.client.plutus.spec.RedeemerTag role, ScriptRef scriptRef) {
+    public static ScriptValidatorAttachmentIntent of(RedeemerTag role, ScriptRef scriptRef) {
         if (scriptRef == null) {
             throw new TxBuildException("scriptRef cannot be null");
         }

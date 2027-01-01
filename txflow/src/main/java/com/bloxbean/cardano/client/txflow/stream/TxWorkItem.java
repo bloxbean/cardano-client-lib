@@ -254,6 +254,10 @@ public final class TxWorkItem {
          */
         public Builder withTxPlan(TxPlan plan) {
             requireNoConflictingPayload(Kind.TX_PLAN);
+            if (plan != null && plan.isNestedTransaction())
+                throw new IllegalArgumentException("Nested batch submission is unavailable until strict Dijkstra decoding");
+            if (plan != null && plan.isSubTransaction())
+                throw new IllegalArgumentException("A sub_transaction cannot be submitted as a stream work item");
             this.kind = Kind.TX_PLAN;
             this.txPlan = Objects.requireNonNull(plan, "plan cannot be null");
             this.flowStep = null;

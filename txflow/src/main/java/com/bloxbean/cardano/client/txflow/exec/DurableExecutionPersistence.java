@@ -12,6 +12,8 @@ import com.bloxbean.cardano.client.txflow.store.SignedPayload;
 import com.bloxbean.cardano.client.txflow.store.SignedPayloadVerifier;
 
 import java.util.ArrayList;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +42,8 @@ final class DurableExecutionPersistence implements PersistencePort {
     private final Map<String, FlowAttemptSnapshot> attempts = new LinkedHashMap<>();
     private final Map<String, String> activeAttemptKeys = new LinkedHashMap<>();
     private final Map<String, Set<String>> explicitConsumers;
+    private final Map<String, Set<String>> childIds = new LinkedHashMap<>();
+    private final Map<String, List<String>> batchSpends = new LinkedHashMap<>();
 
     DurableExecutionPersistence(ExecutionJournalSession journal) {
         this(journal, Map.of());
@@ -81,7 +85,51 @@ final class DurableExecutionPersistence implements PersistencePort {
     }
 
     @Override
+    public synchronized void onBatchPrepared(FlowStep step, BatchSnapshot batch) {
+        int number = attemptNumbers.merge(step.getId(), 1, Integer::sum);
+        String hash = batch.payload().transactionHash();
+        childIds.put(hash, batch.children().stream().map(child -> child.getTxId()).collect(Collectors.toSet()));
+        batchSpends.put(hash, batch.spends().stream().map(this::inputIdentity).toList());
+        var reserved = batch.reservations().stream().map(this::inputIdentity).toList();
+        var attempt = new FlowAttemptSnapshot(step.getId(), number, AttemptState.SIGNED, batch.payload(),
+                batch.validFrom().isPresent() ? batch.validFrom().getAsLong() : null,
+                batch.validTo().isPresent() ? batch.validTo().getAsLong() : null,
+                reserved, List.of(), journal.now(), null);
+        String key = step.getId() + "#" + number;
+        attempts.put(key, attempt);
+        activeAttemptKeys.put(step.getId(), key);
+        journal.recordAndPersist(FlowEventType.TRANSACTION_PREPARED, step.getId(), batch.payload().transactionHash(),
+                Map.of("attempt", number), FlowExecutionState.RUNNING, data -> {
+                    var resources = new TreeSet<String>();
+                    if (data.get("spending_resources") instanceof Iterable<?> old)
+                        old.forEach(item -> resources.add(item.toString()));
+                    reserved.forEach(ref -> resources.add("utxo:" + ref));
+                    data.put("spending_resources", Set.copyOf(resources));
+                    data.put(ATTEMPTS_KEY, Map.copyOf(attempts));
+                });
+    }
+
+    @Override
+    public synchronized void onBatchFailed(FlowStep step, BatchSnapshot batch) {
+        var attempt = requireAttempt(step);
+        var collateral = batch.collateral().stream().map(this::inputIdentity).toList();
+        putAttempt(step, new FlowAttemptSnapshot(step.getId(), attempt.attemptNumber(), AttemptState.FAILED,
+                attempt.signedPayload(), attempt.validFromSlot(), attempt.validToSlot(), collateral,
+                attempt.inclusions(), journal.now(), "TXFLOW_PHASE_TWO_FAILED"));
+        persist();
+    }
+
+    @Override
     public synchronized void onSubmitting(FlowStep step, Transaction transaction) {
+        submitting(step);
+    }
+
+    @Override
+    public synchronized void onBatchSubmitting(FlowStep step) {
+        submitting(step);
+    }
+
+    private void submitting(FlowStep step) {
         FlowAttemptSnapshot current = requireAttempt(step);
         putAttempt(step, withState(current, AttemptState.SUBMITTING, current.inclusions(), null));
         emitAndPersist(FlowEventType.TRANSACTION_SUBMITTING, step.getId(),
@@ -151,7 +199,7 @@ final class DurableExecutionPersistence implements PersistencePort {
                 Map.of("previous_block_height", previousBlockHeight));
         RollbackCoordinator.Invalidation invalidated =
                 new RollbackCoordinator().invalidatedAttempts(
-                step.getId(), transactionHash, List.copyOf(attempts.values()), explicitConsumers);
+                step.getId(), transactionHash, List.copyOf(attempts.values()), explicitConsumers, childIds);
         for (RollbackCoordinator.AttemptRef invalidatedAttempt : invalidated.attempts()) {
             String attemptKey = invalidatedAttempt.stepId()
                     + "#" + invalidatedAttempt.attemptNumber();
@@ -180,7 +228,9 @@ final class DurableExecutionPersistence implements PersistencePort {
                                           List<InclusionRecord> inclusions, String errorCode) {
         return new FlowAttemptSnapshot(current.stepId(), current.attemptNumber(), state,
                 current.signedPayload(), current.validFromSlot(), current.validToSlot(),
-                current.spentInputs(), inclusions, journal.now(), errorCode);
+                state == AttemptState.CONFIRMED && current.signedPayload() != null
+                        ? batchSpends.getOrDefault(current.signedPayload().transactionHash(), current.spentInputs())
+                        : current.spentInputs(), inclusions, journal.now(), errorCode);
     }
 
     private FlowAttemptSnapshot requireAttempt(FlowStep step) {
