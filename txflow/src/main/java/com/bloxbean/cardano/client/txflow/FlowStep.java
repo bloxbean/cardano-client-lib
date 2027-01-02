@@ -201,6 +201,10 @@ public class FlowStep {
          * @return this builder
          */
         public Builder withTxPlan(TxPlan txPlan) {
+            if (txPlan != null && txPlan.isNestedTransaction())
+                txPlan.getSubTransactions(); // Validate pins and parent shape before accepting the step.
+            if (txPlan != null && txPlan.isSubTransaction())
+                throw new IllegalArgumentException("A sub_transaction cannot be submitted as a standalone flow step");
             if (this.txContextFactory != null || this.transactionTemplate != null) {
                 throw new IllegalStateException("Cannot set TxPlan when another transaction definition is already set");
             }

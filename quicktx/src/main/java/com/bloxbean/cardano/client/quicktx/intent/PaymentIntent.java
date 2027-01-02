@@ -2,6 +2,7 @@ package com.bloxbean.cardano.client.quicktx.intent;
 
 import com.bloxbean.cardano.client.api.model.Amount;
 import com.bloxbean.cardano.client.api.util.AssetUtil;
+import com.bloxbean.cardano.client.exception.CborSerializationException;
 import com.bloxbean.cardano.client.function.TxBuilder;
 import com.bloxbean.cardano.client.function.TxOutputBuilder;
 import com.bloxbean.cardano.client.function.exception.TxBuildException;
@@ -135,6 +136,14 @@ public class PaymentIntent implements TxIntent {
         if (scriptRefBytes != null) {
             return HexUtil.encodeHexString(scriptRefBytes);
         }
+        Script attached = refScript != null ? refScript : script;
+        if (attached != null) {
+            try {
+                return HexUtil.encodeHexString(attached.scriptRefBytes());
+            } catch (CborSerializationException e) {
+                throw new TxBuildException("Cannot encode output reference script", e);
+            }
+        }
         return scriptRefBytesHex;
     }
 
@@ -265,7 +274,7 @@ public class PaymentIntent implements TxIntent {
             }
 
             // Create transaction output
-            TransactionOutput output = createTransactionOutput(address);
+            TransactionOutput output = toTransactionOutput();
 
             // Return TxOutputBuilder using OutputBuilders
             return OutputBuilders.createFromOutput(output);
@@ -286,11 +295,11 @@ public class PaymentIntent implements TxIntent {
      * Create a TransactionOutput from this intention's data.
      * Handles all payment variants including scripts, datum, and multi-assets.
      */
-    private TransactionOutput createTransactionOutput(String resolvedAddress) {
+    public TransactionOutput toTransactionOutput() {
         try {
             // Build the transaction output
             TransactionOutput.TransactionOutputBuilder builder = TransactionOutput.builder()
-                    .address(resolvedAddress)
+                    .address(address)
                     .value(createValueFromAmounts());
 
             // Set datum if present (priority: runtime objects > serialized hex)

@@ -22,6 +22,7 @@ import com.bloxbean.cardano.client.quicktx.extension.QuickTxExtension;
 import com.bloxbean.cardano.client.quicktx.script.ScriptRegistry;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlan;
 import com.bloxbean.cardano.client.quicktx.signing.SignerRegistry;
+import com.bloxbean.cardano.client.spec.Era;
 import com.bloxbean.cardano.client.transaction.spec.Asset;
 import com.bloxbean.cardano.client.transaction.spec.MultiAsset;
 import com.bloxbean.cardano.client.transaction.spec.Transaction;
@@ -103,6 +104,14 @@ class FlowExecutor {
     private volatile boolean confirmationConfigConfigured;
     private volatile boolean rollbackStrategyConfigured;
     private volatile PersistencePort persistencePort = PersistencePort.NOOP;
+    private BatchRunner.Runtime batches;
+    private Consumer<BatchSnapshot> reserveBatch;
+
+    FlowExecutor withBatches(BatchRunner.Runtime runtime, Consumer<BatchSnapshot> reserve) {
+        this.batches = runtime;
+        this.reserveBatch = reserve;
+        return this;
+    }
 
     /**
      * Create a FlowExecutor with the given supplier interfaces.
@@ -443,6 +452,14 @@ class FlowExecutor {
             throw new FlowExecutionException("Flow validation failed: " + validation.getErrors());
         }
         validateExecutableFlow(flow);
+        if (FlowExecutionContext.containsBatches(flow)) {
+            if (batches == null)
+                throw new FlowExecutionException("Nested steps require explicit runtime authorization");
+            if (settings.getChainingMode() != ChainingMode.SEQUENTIAL
+                    && (settings.getRollbackStrategy() == RollbackStrategy.REBUILD_ENTIRE_FLOW
+                    || settings.getRollbackStrategy() == RollbackStrategy.REBUILD_FROM_FAILED))
+                throw new FlowExecutionException("Nested chains require explicit reconciliation after rollback");
+        }
 
         BooleanSupplier effectiveCancel = cancelCheck != null ? cancelCheck : () -> false;
         return ChainingStrategy.forMode(settings.getChainingMode()).execute(
@@ -471,7 +488,7 @@ class FlowExecutor {
         log.info("Starting TxFlow execution {} for definition {}", executionId, flow.getId());
 
         while (flowRestartAttempts <= maxRollbackRetries) {
-            FlowExecutionContext context = new FlowExecutionContext(flow.getId(), executionId, flow.getVariables());
+            FlowExecutionContext context = new FlowExecutionContext(flow, executionId);
             FlowResult.Builder resultBuilder = FlowResult.builder(flow.getId())
                     .startedAt(scheduler.now());
             FlowHorizonMonitor liveMonitor = createLiveAttemptMonitor(settings);
@@ -902,7 +919,7 @@ class FlowExecutor {
         log.info("Starting TxFlow execution {} for definition {}", executionId, flow.getId());
 
         while (flowRestartAttempts <= maxRollbackRetries) {
-            FlowExecutionContext context = new FlowExecutionContext(flow.getId(), executionId, flow.getVariables());
+            FlowExecutionContext context = new FlowExecutionContext(flow, executionId);
             FlowResult.Builder resultBuilder = FlowResult.builder(flow.getId())
                     .startedAt(scheduler.now());
             FlowHorizonMonitor liveMonitor = createLiveAttemptMonitor(settings);
@@ -993,7 +1010,8 @@ class FlowExecutor {
                     }
 
                     verifyLiveAttempts(liveMonitor, cancelCheck, settings);
-                    ConfirmationOutcome confirmation = waitForConfirmation(txHash, step, cancelCheck, settings);
+                    ConfirmationOutcome confirmation = confirmChainedStep(txHash, step, cancelCheck, settings,
+                            context, stepResults, i);
                     if (confirmation.isConfirmed()) {
                         confirmedStepIndices.add(i);
                         ConfirmationResult result = confirmation.getResult();
@@ -1543,6 +1561,51 @@ class FlowExecutor {
         }
     }
 
+    private BatchRunner batchRunner() {
+        return new BatchRunner(batches, transactionProcessor, persistencePort, scheduler, listener, reserveBatch);
+    }
+
+    private FlowStepResult prepareNestedStep(FlowStep step, FlowExecutionContext context,
+                                             Map<String, Object> variables, BooleanSupplier cancelled,
+                                             boolean submitNow) {
+        try {
+            var inputs = new PendingBatchInputs(baseUtxoSupplier, context, step);
+            var builder = new QuickTxBuilder(inputs, protocolParamsSupplier, scriptSupplier, transactionProcessor);
+            var runner = batchRunner();
+            var prepared = runner.prepare(step, context, variables, builder, signerRegistry, inputs);
+            context.recordPendingBatch(step, prepared);
+            return submitNow ? runner.submit(step, prepared, cancelled) : prepared.provisional(step.getId());
+        } catch (Exception failure) {
+            return FlowStepResult.failure(step.getId(), failure);
+        }
+    }
+
+    // Keep ordinary depth/rollback tracking. A nested parent also needs explicit phase-two success.
+    private ConfirmationOutcome confirmChainedStep(String hash, FlowStep step, BooleanSupplier cancelled,
+                                                    EffectiveFlowExecutionSettings settings, FlowExecutionContext context,
+                                                    List<FlowStepResult> results, int index) {
+        var confirmation = waitForConfirmation(hash, step, cancelled, settings);
+        var prepared = context.pendingBatch(step);
+        if (prepared == null || !confirmation.isConfirmed())
+            return confirmation;
+        var batch = prepared.snapshot();
+        try {
+            var outcome = batch.observe(batches.backend());
+            if (outcome == BatchSnapshot.Outcome.UNOBSERVED)
+                return ConfirmationOutcome.recoveryRequired(hash, confirmation.getResult());
+            if (outcome == BatchSnapshot.Outcome.PHASE_TWO_FAILED) {
+                persistencePort.onBatchFailed(step, batch);
+                results.set(index, FlowStepResult.success(step.getId(), hash, List.of(), batch.collateral()));
+                return ConfirmationOutcome.failed(confirmation.getResult(),
+                        new FlowExecutionException("Batch failed phase-two validation"));
+            }
+            results.set(index, prepared.result(step.getId()));
+            return confirmation;
+        } catch (Exception e) {
+            throw new ReconciliationUncertainException(hash, e);
+        }
+    }
+
     /**
      * Execute a step with retry logic.
      * <p>
@@ -1560,6 +1623,15 @@ class FlowExecutor {
                                                  java.util.Map<String, Object> variables, boolean pipelined,
                                                  BooleanSupplier cancelCheck,
                                                  EffectiveFlowExecutionSettings settings) {
+        // Never pass a possibly submitted batch through a fresh-build retry.
+        if (step.hasTxPlan() && step.getTxPlan().isNestedTransaction()) {
+            if (pipelined)
+                return prepareNestedStep(step, context, variables, cancelCheck, true);
+            var runner = batchRunner();
+            var builder = new QuickTxBuilder(baseUtxoSupplier, protocolParamsSupplier, scriptSupplier, transactionProcessor);
+            return runner.run(step, context, variables, builder, signerRegistry, cancelCheck,
+                    getConfirmationTimeout(settings), getCheckInterval(settings));
+        }
         // Determine retry policy (step-level overrides default)
         RetryPolicy policy = step.hasRetryPolicy() ? step.getRetryPolicy() : settings.getDefaultRetryPolicy();
         return new StepRunner(scheduler, listener).run(step, policy,
@@ -1645,6 +1717,7 @@ class FlowExecutor {
             }
 
             // Store the built transaction for capturing outputs/inputs
+            if (context.isNestedFlow()) txContext.withSerializationEra(Era.Dijkstra);
             txContext.withTxInspector(tx -> {
                 builtTx[0] = tx;
                 persistencePort.onPrepared(step, tx);
@@ -1744,7 +1817,10 @@ class FlowExecutor {
             }
 
             // Store the built transaction for capturing outputs/inputs
+            if (context.isNestedFlow()) txContext.withSerializationEra(Era.Dijkstra);
             txContext.withTxInspector(tx -> {
+                context.reserveOrdinaryInputs(step, tx);
+                if (context.isNestedFlow()) context.verifyBatchInputs(batches.backend(), baseUtxoSupplier, tx);
                 builtTx[0] = tx;
                 persistencePort.onPrepared(step, tx);
                 persistencePort.onSubmitting(step, tx);
@@ -1758,6 +1834,12 @@ class FlowExecutor {
 
             if (result.isSuccessful()) {
                 String txHash = result.getValue();
+                if (context.isNestedFlow()) {
+                    String expected = TransactionUtil.getTxHash(builtTx[0]);
+                    if (!expected.equals(txHash))
+                        return FlowStepResult.submissionPendingAt(stepId, expected, List.of(),
+                                captureSpentInputs(builtTx[0]), new ReconciliationUncertainException(expected), scheduler.now());
+                }
                 persistencePort.onSubmitted(step, txHash);
 
                 // Capture outputs and spent inputs BEFORE confirmation
@@ -1976,6 +2058,17 @@ class FlowExecutor {
         return observable;
     }
 
+    private FlowResult failedBatchStep(TxFlow flow, FlowStep step, FlowStepResult failed, FlowResult.Builder builder,
+                                       List<FlowStepResult> results, Set<Integer> submitted, Set<Integer> confirmed) {
+        builder.withStepResults(observableStepResults(results, submitted, confirmed));
+        if (isCancellationProjection(failed))
+            return cancelledFlowResult(flow, builder, failed.getError());
+        notifyStepTerminal(step, failed);
+        var terminal = builder.completedAt(scheduler.now()).failure(failed.getError());
+        notifyFlowTerminal(flow, terminal);
+        return terminal;
+    }
+
     /** Returns retained prefix results in flow-index order for terminal projections. */
     private List<FlowStepResult> orderedStepResults(
             Map<Integer, FlowStepResult> indexedResults) {
@@ -2007,7 +2100,7 @@ class FlowExecutor {
         log.info("Starting TxFlow execution {} for definition {}", executionId, flow.getId());
 
         while (flowRestartAttempts <= maxRollbackRetries) {
-            FlowExecutionContext context = new FlowExecutionContext(flow.getId(), executionId, flow.getVariables());
+            FlowExecutionContext context = new FlowExecutionContext(flow, executionId);
             FlowResult.Builder resultBuilder = FlowResult.builder(flow.getId())
                     .startedAt(scheduler.now());
             FlowHorizonMonitor liveMonitor = createLiveAttemptMonitor(settings);
@@ -2063,6 +2156,16 @@ class FlowExecutor {
                     }
 
                     verifyLiveAttempts(liveMonitor, cancelCheck, settings);
+                    if (step.hasTxPlan() && step.getTxPlan().isNestedTransaction()) {
+                        var built = prepareNestedStep(step, context, flow.getVariables(), cancelCheck, false);
+                        stepResults.add(built);
+                        if (!built.isSuccessful())
+                            return failedBatchStep(flow, step, built, resultBuilder, stepResults,
+                                    submittedStepIndices, confirmedStepIndices);
+                        builtTransactions.add(null); // Signed bytes live in the snapshot, never a mutable Transaction.
+                        precomputedTxHashes.add(built.getTransactionHash());
+                        continue;
+                    }
                     BuildResult buildResult = buildStepOnly(step, context, flow.getVariables());
 
                     if (buildResult.isSuccessful()) {
@@ -2115,6 +2218,20 @@ class FlowExecutor {
                                 stepResults, submittedStepIndices, confirmedStepIndices));
                         return cancelledFlowResult(flow, resultBuilder, null);
                     }
+                    var prepared = context.pendingBatch(step);
+                    if (prepared != null) {
+                        var submitted = batchRunner().submit(step, prepared, cancelCheck);
+                        if (!submitted.isSuccessful()) {
+                            stepResults.set(i, submitted);
+                            return failedBatchStep(flow, step, submitted, resultBuilder, stepResults,
+                                    submittedStepIndices, confirmedStepIndices);
+                        }
+                        submittedStepIndices.add(i);
+                        flowTxHashes.add(expectedHash);
+                        listener.onTransactionSubmitted(step, expectedHash);
+                        continue;
+                    }
+                    if (context.isNestedFlow()) context.verifyBatchInputs(batches.backend(), baseUtxoSupplier, tx);
                     persistencePort.onSubmitting(step, tx);
                     if (cancelCheck.getAsBoolean()) {
                         resultBuilder.withStepResults(observableStepResults(
@@ -2187,7 +2304,8 @@ class FlowExecutor {
                     }
 
                     verifyLiveAttempts(liveMonitor, cancelCheck, settings);
-                    ConfirmationOutcome confirmation = waitForConfirmation(txHash, step, cancelCheck, settings);
+                    ConfirmationOutcome confirmation = confirmChainedStep(txHash, step, cancelCheck, settings,
+                            context, stepResults, i);
                     if (confirmation.isConfirmed()) {
                         confirmedStepIndices.add(i);
                         listener.onTransactionConfirmed(step, txHash);
@@ -2305,7 +2423,9 @@ class FlowExecutor {
             }
 
             // Build and sign WITHOUT submitting
+            if (context.isNestedFlow()) txContext.withSerializationEra(Era.Dijkstra);
             Transaction transaction = txContext.buildAndSign();
+            context.reserveOrdinaryInputs(step, transaction);
             persistencePort.onPrepared(step, transaction);
             if (txInspector != null) {
                 txInspector.accept(transaction);

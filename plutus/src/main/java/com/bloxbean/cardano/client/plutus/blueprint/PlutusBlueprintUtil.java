@@ -5,9 +5,7 @@ import co.nstant.in.cbor.model.ByteString;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
 import com.bloxbean.cardano.client.plutus.blueprint.model.PlutusVersion;
 import com.bloxbean.cardano.client.plutus.spec.PlutusScript;
-import com.bloxbean.cardano.client.plutus.spec.PlutusV1Script;
-import com.bloxbean.cardano.client.plutus.spec.PlutusV2Script;
-import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
+import com.bloxbean.cardano.client.plutus.util.PlutusUtil;
 import com.bloxbean.cardano.client.util.HexUtil;
 
 /**
@@ -26,20 +24,7 @@ public class PlutusBlueprintUtil {
         ByteString bs = new ByteString(HexUtil.decodeHexString(compiledCode));
         try {
             String cborHex = HexUtil.encodeHexString(CborSerializationUtil.serialize(bs));
-            if (plutusVersion.equals(PlutusVersion.v1)) {
-                return PlutusV1Script.builder()
-                        .cborHex(cborHex)
-                        .build();
-            } else if (plutusVersion.equals(PlutusVersion.v2)) {
-                return PlutusV2Script.builder()
-                        .cborHex(cborHex)
-                        .build();
-            } else if (plutusVersion.equals(PlutusVersion.v3)) {
-                return PlutusV3Script.builder()
-                        .cborHex(cborHex)
-                        .build();
-            } else
-                throw new RuntimeException("Unsupported Plutus version" + plutusVersion);
+            return PlutusUtil.getPlutusScript(cborHex, plutusVersion);
         } catch (CborException e) {
             throw new RuntimeException(e);
         }

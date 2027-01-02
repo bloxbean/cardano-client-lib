@@ -21,4 +21,10 @@ public class TransactionInfo {
     private String blockHash;
     private Long blockTime;
     private Long slot;
+    /** Explicit phase-two outcome, or null when the backend does not report it. */
+    private Boolean validContract;
+
+    public TransactionInfo(String txHash, Long blockHeight, String blockHash, Long blockTime, Long slot) {
+        this(txHash, blockHeight, blockHash, blockTime, slot, null);
+    }
 }

@@ -13,6 +13,40 @@
         "boolean"
       ]
     },
+    "mode": {
+      "enum": [
+        "sub_transaction",
+        "nested_transaction"
+      ],
+      "description": "Offline child or sponsor authoring. Omit for ordinary transaction plans."
+    },
+    "sub_transactions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "signed_ref",
+          "expected_tx_id",
+          "expected_cbor_hash"
+        ],
+        "properties": {
+          "signed_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_tx_id": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "expected_cbor_hash": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{64}$"
+          }
+        }
+      }
+    },
     "variables": {
       "type": "object"
     },
@@ -68,9 +102,338 @@
           "$ref": "#/$defs/placeholder"
         }
       ]
+    },
+    "balance": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/orderTerms"
+            },
+            {
+              "type": "object",
+              "required": [
+                "exact"
+              ],
+              "properties": {
+                "exact": {
+                  "anyOf": [
+                    {
+                      "const": true
+                    },
+                    {
+                      "$ref": "#/$defs/placeholder"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/placeholder"
+        }
+      ]
+    },
+    "settle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/orderTerms"
+        },
+        {
+          "$ref": "#/$defs/placeholder"
+        }
+      ]
+    },
+    "required_top_level_key": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{56}$"
+        },
+        {
+          "$ref": "#/$defs/placeholder"
+        }
+      ]
+    },
+    "script_budget": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memory",
+            "steps"
+          ],
+          "properties": {
+            "memory": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "$ref": "#/$defs/placeholder"
+                }
+              ]
+            },
+            "steps": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "$ref": "#/$defs/placeholder"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/placeholder"
+        }
+      ]
+    },
+    "max_collateral": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "$ref": "#/$defs/placeholder"
+        }
+      ]
+    },
+    "required_top_level_script": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "hash",
+            "argument_cbor"
+          ],
+          "properties": {
+            "hash": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{56}$"
+                },
+                {
+                  "$ref": "#/$defs/placeholder"
+                }
+              ]
+            },
+            "argument_cbor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^([0-9a-fA-F]{2})+$"
+                },
+                {
+                  "$ref": "#/$defs/placeholder"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/placeholder"
+        }
+      ]
     }
   },
+  "if": {
+    "required": [
+      "sub_transactions"
+    ]
+  },
+  "then": {
+    "required": [
+      "mode"
+    ],
+    "properties": {
+      "mode": {
+        "const": "nested_transaction"
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "mode": {
+        "const": "sub_transaction"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "balance"
+        ]
+      },
+      "then": {
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "const": "sub_transaction"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "settle"
+        ]
+      },
+      "then": {
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "const": "nested_transaction"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "script_budget"
+        ]
+      },
+      "then": {
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "enum": [
+              "sub_transaction",
+              "nested_transaction"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "max_collateral"
+        ]
+      },
+      "then": {
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "const": "nested_transaction"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "required_top_level_script"
+        ]
+      },
+      "then": {
+        "required": [
+          "mode"
+        ],
+        "not": {
+          "required": [
+            "required_top_level_key"
+          ]
+        },
+        "properties": {
+          "mode": {
+            "const": "sub_transaction"
+          }
+        }
+      }
+    }
+  ],
+  "dependentRequired": {
+    "required_top_level_key": [
+      "mode"
+    ]
+  },
   "$defs": {
+    "orderTerms": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "offer": {
+          "$ref": "#/$defs/orderAmounts"
+        },
+        "request": {
+          "$ref": "#/$defs/orderAmounts"
+        }
+      }
+    },
+    "orderAmounts": {
+      "anyOf": [
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "unit",
+                  "quantity"
+                ],
+                "properties": {
+                  "unit": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^(lovelace|(0x)?[0-9a-fA-F]{56}([0-9a-fA-F]{2}){0,32})$"
+                      },
+                      {
+                        "$ref": "#/$defs/placeholder"
+                      }
+                    ]
+                  },
+                  "quantity": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 18446744073709551615
+                      },
+                      {
+                        "$ref": "#/$defs/placeholder"
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "$ref": "#/$defs/placeholder"
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/placeholder"
+        }
+      ]
+    },
     "flowOutputRef": {
       "type": "object",
       "additionalProperties": false,
@@ -397,6 +760,17 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "max_fee": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "$ref": "#/$defs/placeholder"
+            }
+          ]
+        },
         "fee_payer": {
           "type": [
             "string",
@@ -1502,12 +1876,13 @@
               "enum": [
                 "v1",
                 "v2",
-                "v3"
+                "v3",
+                "v4"
               ]
             },
             {
               "type": "string",
-              "pattern": "^[\\u0000-\\u0020]*(v1|v2|v3)[\\u0000-\\u0020]*$"
+              "pattern": "^[\\u0000-\\u0020]*(v1|v2|v3|v4)[\\u0000-\\u0020]*$"
             },
             {
               "$ref": "#/$defs/placeholder"

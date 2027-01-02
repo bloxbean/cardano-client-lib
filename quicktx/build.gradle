@@ -13,6 +13,7 @@ dependencies {
 
     integrationTestImplementation project(':')
     integrationTestImplementation project(':it-support')
+    integrationTestImplementation project(':txflow')
     integrationTestImplementation project(':backend-modules:blockfrost')
     integrationTestImplementation project(':backend-modules:koios')
     integrationTestImplementation project(':backend-modules:ogmios')
@@ -27,6 +28,13 @@ dependencies {
         exclude group: 'com.fasterxml.jackson.dataformat'
     }
     testImplementation(libs.jazzer.junit)
+}
+
+// Let the opt-in crash/recovery test start a fresh JVM with the same integration classpath.
+tasks.named('integrationTest', Test) {
+    if (System.getenv('YANO_DIJKSTRA_PORT')) {
+        doFirst { systemProperty 'yano.it.classpath', classpath.asPath }
+    }
 }
 
 // Regenerates the intent part of the TxPlan schema from the Jackson model.

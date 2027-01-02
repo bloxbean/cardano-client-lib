@@ -10,6 +10,7 @@ import com.bloxbean.cardano.client.plutus.spec.PlutusScript;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV1Script;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV2Script;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV4Script;
 import com.bloxbean.cardano.client.util.HexUtil;
 
 import java.util.Objects;
@@ -62,8 +63,7 @@ public class PlutusUtil {
         String calculatedScriptHash;
         PlutusScript plutusScript;
         try {
-            PlutusVersion[] versions = new PlutusVersion[] {PlutusVersion.v1, PlutusVersion.v2, PlutusVersion.v3};
-            for(PlutusVersion version: versions) {
+            for (PlutusVersion version : PlutusVersion.values()) {
                 plutusScript = getPlutusScript(cborHex, version);
                 calculatedScriptHash = HexUtil.encodeHexString(plutusScript.getScriptHash());
                 if (scriptHash.equals(calculatedScriptHash)) {
@@ -97,6 +97,8 @@ public class PlutusUtil {
                 return PlutusV3Script.builder()
                         .cborHex(cborHex)
                         .build();
+            case v4:
+                return PlutusV4Script.builder().cborHex(cborHex).build();
             default:
                 throw new IllegalArgumentException("Invalid plutus version found " + plutusVersion);
         }

@@ -445,6 +445,10 @@ public abstract class AbstractTx<T> {
     }
 
     TxBuilder complete() {
+        return complete(false);
+    }
+
+    TxBuilder complete(boolean selectWithoutOutputs) {
         List<TxIntent> allIntentions = effectiveIntentions();
         if (!allIntentions.isEmpty()) {
             java.util.List<com.bloxbean.cardano.client.quicktx.utxostrategy.LazyUtxoStrategy> strategies = allIntentions.stream()
@@ -466,6 +470,8 @@ public abstract class AbstractTx<T> {
         }
 
         TxOutputBuilder txOutputBuilder = preComplete();
+        if (selectWithoutOutputs && txOutputBuilder == null)
+            txOutputBuilder = (context, outputs) -> {};
 
         // Phase 2: Build inputs (UTXO selection)
         TxBuilder txBuilder;

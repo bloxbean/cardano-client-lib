@@ -137,14 +137,24 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["output_index"],
-                "properties": { "output_index": { "type": "integer", "minimum": 0 } }
+                "properties": {
+                  "output_index": { "type": "integer", "minimum": 0 },
+                  "child_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+                }
               },
               "expect": { "enum": ["exactly_one"] }
             }
           }
         },
         "transaction": {
-          "$ref": "https://cardano-client.dev/schemas/txplan/v1#/$defs/transaction"
+          "oneOf": [
+            { "$ref": "https://cardano-client.dev/schemas/txplan/v1#/$defs/transaction" },
+            {
+              "$ref": "https://cardano-client.dev/schemas/txplan/v1",
+              "required": ["mode", "sub_transactions"],
+              "properties": { "mode": { "const": "nested_transaction" } }
+            }
+          ]
         }
       }
     }

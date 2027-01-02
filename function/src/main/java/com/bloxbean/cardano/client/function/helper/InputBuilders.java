@@ -71,7 +71,7 @@ public class InputBuilders {
     }
 
     private static TxInputBuilder.Result buildInputs(AddressIterator senderAddrIter, String changeAddress, TxBuilderContext context, List<TransactionOutput> outputs) {
-        if ((outputs == null || outputs.size() == 0)
+        if (context.getSubTransactionDelta() == null && (outputs == null || outputs.isEmpty())
                 && (context.getMintMultiAssets() == null || context.getMintMultiAssets().size() == 0))
             throw new TxBuildException("No output found. TxInputBuilder transformer should be called after OutputTransformer");
 
@@ -94,7 +94,15 @@ public class InputBuilders {
             value = value.add(burnValue.get());
         }
 
-        Set<Utxo> utxoSet = getUtxosForValue(context, senderAddrIter, value, Collections.EMPTY_SET);
+        Value target = value;
+        if (context.getSubTransactionDelta() != null) {
+            value = value.add(context.getSubTransactionDelta());
+            target = positivePart(value);
+            // Even a request with no explicit payment must spend an input.
+            if (target.isZero())
+                target = Value.fromCoin(BigInteger.ONE);
+        }
+        Set<Utxo> utxoSet = getUtxosForValue(context, senderAddrIter, target, Collections.emptySet());
 
         List<TransactionInput> _inputs = utxoSet.stream()
                 .map(utxo -> new TransactionInput(utxo.getTxHash(), utxo.getOutputIndex()))
@@ -113,9 +121,12 @@ public class InputBuilders {
             //Substract output values from change
             Value changedValue = changeOutput.getValue().subtract(value);
             changeOutput.setValue(changedValue);
+            if (context.getSubTransactionDelta() != null && changedValue.isZero())
+                return new TxInputBuilder.Result(_inputs, List.of());
+
             BigInteger additionalLovelace = MinAdaCheckers.minAdaChecker().apply(context, changeOutput);
 
-            if (additionalLovelace.compareTo(BigInteger.ZERO) == 1) { //Need more inputs
+            while (additionalLovelace.signum() > 0) {
                 Value additionalValue = Value.builder()
                         .coin(additionalLovelace).build();
 
@@ -131,6 +142,12 @@ public class InputBuilders {
                 });
 
                 _inputs.addAll(additionalInputs);
+                if (context.getSubTransactionDelta() == null)
+                    break;
+                if (additionalUtxos.isEmpty() || !Collections.disjoint(utxoSet, additionalUtxos))
+                    throw new TxBuildException("Cannot fund minimum ADA for sub-transaction change");
+                utxoSet.addAll(additionalUtxos);
+                additionalLovelace = MinAdaCheckers.minAdaChecker().apply(context, changeOutput);
             }
 
             return new TxInputBuilder.Result(_inputs, List.of(changeOutput));
@@ -139,6 +156,12 @@ public class InputBuilders {
             log.warn("Empty input. In normal case, this should not happen.");
             return new TxInputBuilder.Result(Collections.EMPTY_LIST, Collections.EMPTY_LIST);
         }
+    }
+
+    private static Value positivePart(Value value) {
+        var positive = findMintValueFromMultiAssets(value.getMultiAssets()).orElseGet(() -> Value.fromCoin(BigInteger.ZERO));
+        positive.setCoin(value.getCoin().max(BigInteger.ZERO));
+        return positive;
     }
 
     private static Optional<Value> findMintValueFromMultiAssets(List<MultiAsset> multiAssets) {
@@ -301,6 +324,9 @@ public class InputBuilders {
             if (burnValue.isPresent()) {
                 value = value.add(burnValue.get());
             }
+
+            if (context.getSubTransactionDelta() != null)
+                value = value.add(context.getSubTransactionDelta());
 
             List<Utxo> utxos = supplier.get();
 

@@ -320,6 +320,9 @@ public class FlowDocument {
                 throw new IllegalStateException("Step '" + step.getId()
                         + "' has no serializable transaction plan");
             }
+            if (step.getTxPlan().isNestedTransaction() || step.getOutputBindings().values().stream()
+                    .anyMatch(selector -> selector.getChildId() != null))
+                throw new IllegalStateException("Use portable TxFlowCodec v1 for nested transactions");
             if (step.getTxPlan().getTxs().size() != 1) {
                 throw new IllegalStateException("Step '" + step.getId()
                         + "' must contain exactly one transaction for TxFlow YAML");

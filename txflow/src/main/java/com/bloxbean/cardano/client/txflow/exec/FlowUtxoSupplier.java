@@ -86,6 +86,8 @@ class FlowUtxoSupplier implements UtxoSupplier {
 
     @Override
     public Optional<Utxo> getTxOutput(String txHash, int outputIndex) {
+        if (context.isNestedFlow() && context.unavailableInputs().contains(new TransactionInput(txHash, outputIndex)))
+            return Optional.empty();
         // First try to get from base supplier
         Optional<Utxo> baseResult = baseSupplier.getTxOutput(txHash, outputIndex);
         if (baseResult.isPresent()) {
@@ -243,7 +245,7 @@ class FlowUtxoSupplier implements UtxoSupplier {
         }
 
         // Get all spent inputs from previous steps in the flow
-        List<TransactionInput> spentInputs = context.getAllSpentInputs();
+        List<TransactionInput> spentInputs = context.unavailableInputs();
         if (spentInputs.isEmpty()) {
             return new ArrayList<>(utxos); // No filtering needed
         }

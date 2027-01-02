@@ -30,9 +30,16 @@ final class RollbackCoordinator {
     boolean hasActualConsumer(String producerTransactionHash,
                               Iterable<FlowStepResult> results) {
         if (producerTransactionHash == null || results == null) return false;
+        var producerHashes = new LinkedHashSet<String>();
+        producerHashes.add(producerTransactionHash);
+        for (FlowStepResult result : results) {
+            if (result != null && producerTransactionHash.equals(result.getTransactionHash()))
+                for (var output : result.getOutputUtxos())
+                    if (output.getTxHash() != null) producerHashes.add(output.getTxHash());
+        }
         for (FlowStepResult result : results) {
             if (result != null && result.getSpentInputs().stream().anyMatch(input ->
-                    producerTransactionHash.equals(input.getTransactionId()))) {
+                    producerHashes.contains(input.getTransactionId()))) {
                 return true;
             }
         }
@@ -62,6 +69,8 @@ final class RollbackCoordinator {
                 if (invalidatedSteps.contains(result.getStepId())
                         && result.getTransactionHash() != null) {
                     changed |= invalidatedHashes.add(result.getTransactionHash());
+                    for (var output : result.getOutputUtxos())
+                        if (output.getTxHash() != null) changed |= invalidatedHashes.add(output.getTxHash());
                 }
             }
         } while (changed);
@@ -79,6 +88,13 @@ final class RollbackCoordinator {
             String rolledBackStep, String rolledBackTransactionHash,
             List<FlowAttemptSnapshot> attempts,
             Map<String, Set<String>> explicitConsumers) {
+        return invalidatedAttempts(rolledBackStep, rolledBackTransactionHash, attempts, explicitConsumers, Map.of());
+    }
+
+    Invalidation invalidatedAttempts(
+            String rolledBackStep, String rolledBackTransactionHash,
+            List<FlowAttemptSnapshot> attempts, Map<String, Set<String>> explicitConsumers,
+            Map<String, Set<String>> childIds) {
         Set<String> invalidatedSteps = new LinkedHashSet<>();
         Set<String> invalidatedHashes = new LinkedHashSet<>();
         Set<AttemptRef> invalidatedAttempts = new LinkedHashSet<>();
@@ -131,7 +147,9 @@ final class RollbackCoordinator {
             for (FlowAttemptSnapshot attempt : attempts) {
                 if (invalidatedAttempts.contains(ref(attempt))
                         && attempt.signedPayload() != null) {
-                    changed |= invalidatedHashes.add(attempt.signedPayload().transactionHash());
+                    String hash = attempt.signedPayload().transactionHash();
+                    changed |= invalidatedHashes.add(hash);
+                    changed |= invalidatedHashes.addAll(childIds.getOrDefault(hash, Set.of()));
                 }
             }
         } while (changed);

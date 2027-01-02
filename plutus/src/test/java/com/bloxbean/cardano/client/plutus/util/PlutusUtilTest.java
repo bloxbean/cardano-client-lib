@@ -1,6 +1,8 @@
 package com.bloxbean.cardano.client.plutus.util;
 
+import com.bloxbean.cardano.client.plutus.blueprint.PlutusBlueprintUtil;
 import com.bloxbean.cardano.client.plutus.blueprint.model.PlutusVersion;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV4Script;
 import com.bloxbean.cardano.client.plutus.spec.PlutusScript;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV1Script;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV2Script;
@@ -9,6 +11,16 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class PlutusUtilTest {
+
+    @Test
+    void v4BlueprintAndHashResolutionUseTheSameScriptBytes() throws Exception {
+        var script = PlutusBlueprintUtil.getPlutusScriptFromCompiledCode("450102002499", PlutusVersion.v4);
+        assertThat(script).isInstanceOf(PlutusV4Script.class);
+        assertThat(script.getCborHex()).isEqualTo("46450102002499");
+        var resolved = PlutusUtil.getPlutusScript(script.getPolicyId(), script.getCborHex()).orElseThrow();
+        assertThat(resolved).isInstanceOf(PlutusV4Script.class);
+        assertThat(resolved.getCborHex()).isEqualTo(script.getCborHex());
+    }
 
     @Test
     void isDoubleEncoded_doubleEncoded() {

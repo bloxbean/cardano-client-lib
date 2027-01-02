@@ -148,6 +148,7 @@ public final class TxPlanCodec {
             if (!(unresolved instanceof ObjectNode))
                 throw new IllegalArgumentException("TxPlan YAML root must be a mapping");
 
+            TxPlan.checkSignedReferences(unresolved);
             JsonNode variablesNode = unresolved.get("variables");
             if (variablesNode != null && !variablesNode.isObject())
                 throw new IllegalArgumentException("variables must be a mapping");

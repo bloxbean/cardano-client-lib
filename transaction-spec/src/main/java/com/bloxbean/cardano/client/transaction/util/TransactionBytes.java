@@ -4,10 +4,13 @@ import com.bloxbean.cardano.client.common.cbor.CborHead;
 import com.bloxbean.cardano.client.common.cbor.CborSpan;
 import com.bloxbean.cardano.client.crypto.bip32.util.BytesUtil;
 import com.bloxbean.cardano.client.exception.CborRuntimeException;
+import com.bloxbean.cardano.client.spec.Era;
+import com.bloxbean.cardano.client.transaction.spec.SignedSubTx;
 import lombok.Data;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -68,6 +71,36 @@ public class TransactionBytes {
             return BytesUtil.merge(initialBytes, txBodyBytes, txWitnessBytes, auxiliaryDataBytes, end);
         else //[body, witnesses, isValid, auxiliary data]
             return BytesUtil.merge(initialBytes, txBodyBytes, txWitnessBytes, validBytes, auxiliaryDataBytes, end);
+    }
+
+    /**
+     * Offline encoding only. Append key 23 to an unsigned Dijkstra parent, preserving every
+     * child byte in caller order. The caller remains responsible for settlement and fees.
+     */
+    public TransactionBytes withSignedSubTransactions(Era era, List<SignedSubTx> children) {
+        if (era != Era.Dijkstra || validBytes != null)
+            throw new IllegalArgumentException("Expected a Dijkstra submission");
+        CborSpan body = CborSpan.of(txBodyBytes);
+        if (body.isTagged() || body.field(2).isEmpty() || body.field(23).isPresent())
+            throw new IllegalArgumentException("Expected a top-level body without sub-transactions");
+        var witnesses = CborSpan.of(txWitnessBytes);
+        if (witnesses.field(0).isPresent() || witnesses.field(2).isPresent())
+            throw new IllegalArgumentException("Add sub-transactions before signing the parent");
+
+        List<SignedSubTx> ordered = List.copyOf(children);
+        if (ordered.isEmpty())
+            throw new IllegalArgumentException("At least one sub-transaction is required");
+        var ids = new HashSet<String>();
+        var entry = new ByteArrayOutputStream();
+        entry.write(23);
+        CborHead.write(entry, MAJOR_ARRAY, ordered.size());
+        for (SignedSubTx child : ordered) {
+            if (!ids.add(child.getTxId()))
+                throw new IllegalArgumentException("Duplicate sub-transaction " + child.getTxId());
+            entry.writeBytes(child.toCbor());
+        }
+        return new TransactionBytes(initialBytes, appendItem(body, MAJOR_MAP, entry.toByteArray()),
+                txWitnessBytes, null, auxiliaryDataBytes);
     }
 
     /**

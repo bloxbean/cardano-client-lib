@@ -299,7 +299,9 @@ public final class TxFlowCodec {
                                     "$.spec.steps[" + step.id + "].outputs." + name + ".expect"));
                             return;
                         }
-                        stepBuilder.bindOutput(name, FlowOutputSelector.atIndex(output.select.outputIndex));
+                        stepBuilder.bindOutput(name, output.select.childId == null
+                                ? FlowOutputSelector.atIndex(output.select.outputIndex)
+                                : FlowOutputSelector.child(output.select.childId, output.select.outputIndex));
                     }
                 });
             }
@@ -377,7 +379,9 @@ public final class TxFlowCodec {
                     ObjectNode outputs = stepNode.putObject("outputs");
                     step.getOutputBindings().forEach((name, selector) -> {
                         ObjectNode output = outputs.putObject(name);
-                        output.putObject("select").put("output_index", selector.getOutputIndex());
+                        var select = output.putObject("select").put("output_index", selector.getOutputIndex());
+                        if (selector.getChildId() != null)
+                            select.put("child_id", selector.getChildId());
                         output.put("expect", "exactly_one");
                     });
                 }
@@ -404,6 +408,8 @@ public final class TxFlowCodec {
 
     private JsonNode transactionNode(FlowStep step) throws Exception {
         if (step.hasTransactionTemplate()) return step.getTransactionTemplate().toJsonNode();
+        if (step.hasTxPlan() && step.getTxPlan().isNestedTransaction())
+            return YamlSerializer.getYamlMapper().readTree(step.getTxPlan().toYaml());
         if (!step.hasTxPlan() || step.getTxPlan().getTxs().size() != 1) {
             throw new FlowEncodingException("Step '" + step.getId()
                     + "' is not an exactly-one-transaction portable step");
@@ -710,6 +716,9 @@ public final class TxFlowCodec {
             requireField(output, "select", path + ".select", diagnostics);
             JsonNode select = validateObject(output, "select", path + ".select", diagnostics);
             if (select != null) {
+                if (select.has("child_id") && (!select.get("child_id").isTextual()
+                        || !select.get("child_id").asText().matches("[0-9a-f]{64}")))
+                    addTypeError(diagnostics, path + ".select.child_id", "child transaction ID");
                 requireField(select, "output_index", path + ".select.output_index", diagnostics);
                 validateInteger(select, "output_index", path + ".select.output_index",
                         diagnostics, false);
@@ -1004,7 +1013,7 @@ public final class TxFlowCodec {
                 String outputPath = path + ".outputs." + entry.getKey();
                 warnUnknown(entry.getValue(), outputPath, diagnostics, policy, "select", "expect");
                 warnUnknown(entry.getValue().path("select"), outputPath + ".select", diagnostics, policy,
-                        "output_index");
+                        "output_index", "child_id");
             });
         }
     }
@@ -1088,5 +1097,6 @@ public final class TxFlowCodec {
 
     static final class PortableSelect {
         @JsonProperty("output_index") public Integer outputIndex;
+        @JsonProperty("child_id") public String childId;
     }
 }

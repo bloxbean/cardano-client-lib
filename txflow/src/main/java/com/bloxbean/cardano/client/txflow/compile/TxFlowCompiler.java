@@ -138,8 +138,19 @@ public final class TxFlowCompiler {
                 step.getFundingFrom().forEach(target::fundsFrom);
                 step.getOutputBindings().forEach(target::bindOutput);
                 if (step.hasTransactionTemplate()) {
-                    JsonNode bound = bindNode(step.getTransactionTemplate().toJsonNode(), values,
+                    var template = step.getTransactionTemplate().toJsonNode();
+                    if (template.has("sub_transactions") && template.get("sub_transactions").toString().contains("${")) {
+                        diagnostics.add(FlowDiagnostic.error("TXFLOW_TRANSACTION_INVALID",
+                                "Signed child references and pins must be literal", stepPath + ".transaction"));
+                        continue;
+                    }
+                    JsonNode bound = bindNode(template, values,
                             stepPath + ".transaction", diagnostics);
+                    if (!template.path("sub_transactions").equals(bound.path("sub_transactions"))) {
+                        diagnostics.add(FlowDiagnostic.error("TXFLOW_TRANSACTION_INVALID",
+                                "Binding cannot change signed child references", stepPath + ".transaction"));
+                        continue;
+                    }
                     diagnostics.addAll(request.policy().evaluateTransaction(bound,
                             stepPath + ".transaction"));
                     preflightResources(bound, request, definition.getNetwork(), diagnostics,
@@ -161,7 +172,15 @@ public final class TxFlowCompiler {
                             ? extensions.copy(source)
                             : TxPlan.fromSnapshot(source.toYaml()));
                 } else continue; // Shared portability validation already reported this path.
-                compiled.addStep(target.build());
+                var prepared = target.build();
+                for (var selector : prepared.getOutputBindings().values()) {
+                    if (selector.getChildId() != null && (!prepared.getTxPlan().isNestedTransaction()
+                            || prepared.getTxPlan().getSubTransactions().stream().noneMatch(
+                                    ref -> ref.expectedTxId().equalsIgnoreCase(selector.getChildId()))))
+                        diagnostics.add(FlowDiagnostic.error("TXFLOW_UNKNOWN_CHILD",
+                                "Output selector must identify a pinned child", stepPath + ".outputs"));
+                }
+                compiled.addStep(prepared);
             }
             if (hasErrors(diagnostics)) return new FlowCompilationResult(null, diagnostics);
             TxFlow plan = compiled.build();

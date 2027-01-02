@@ -54,6 +54,25 @@ final class QuickTxTemplateMaterializer {
      * @throws MaterializationException when the embedded QuickTx definition is lossy or invalid
      */
     TxPlan materialize(JsonNode transaction, String path) throws MaterializationException {
+        if (transaction != null && "nested_transaction".equals(transaction.path("mode").asText())) {
+            try {
+                StrictReading.checkDocument(transaction);
+                var document = strictTreeToValue(transaction, TransactionDocument.class, path);
+                if (document.getExtensions() != null && !document.getExtensions().isEmpty()
+                        || document.getVariables() != null && !document.getVariables().isEmpty())
+                    throw invalid("Nested steps use literal signed artifacts and no extensions", path);
+                for (var entry : document.getTransaction()) {
+                    if (entry.getTx() == null || entry.getScriptTx() != null)
+                        throw invalid("Expected a plain parent tx", path);
+                    validateIntents(entry.getTx().getInputs(), path + ".transaction.tx.inputs");
+                    validateIntents(entry.getTx().getIntents(), path + ".transaction.tx.intents");
+                    validateIntents(entry.getTx().getScripts(), path + ".transaction.tx.scripts");
+                }
+                return TxPlan.fromSnapshot(YamlSerializer.serialize(document));
+            } catch (RuntimeException failure) {
+                throw invalid(rootMessage(failure, "Invalid nested transaction"), path);
+            }
+        }
         validateEnvelope(transaction, path);
 
         JsonNode txNode = transaction.get("tx");

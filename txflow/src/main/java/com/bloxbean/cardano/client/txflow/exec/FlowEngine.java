@@ -6,6 +6,7 @@ import com.bloxbean.cardano.client.api.ProtocolParamsSupplier;
 import com.bloxbean.cardano.client.api.TransactionProcessor;
 import com.bloxbean.cardano.client.api.UtxoSupplier;
 import com.bloxbean.cardano.client.backend.api.BackendService;
+import com.bloxbean.cardano.client.quicktx.BatchContext;
 import com.bloxbean.cardano.client.backend.api.DefaultChainDataSupplier;
 import com.bloxbean.cardano.client.backend.api.DefaultProtocolParamsSupplier;
 import com.bloxbean.cardano.client.backend.api.DefaultTransactionProcessor;
@@ -41,6 +42,8 @@ import com.bloxbean.cardano.client.txflow.store.FlowAttemptSnapshot;
 import com.bloxbean.cardano.client.txflow.store.AttemptState;
 import com.bloxbean.cardano.client.txflow.store.PersistedBinding;
 import com.bloxbean.cardano.client.txflow.store.SignedPayloadVerifier;
+import com.bloxbean.cardano.client.txflow.store.SignedPayload;
+import com.bloxbean.cardano.client.transaction.raw.RawTx;
 import com.bloxbean.cardano.client.txflow.model.ParameterSpec;
 import com.bloxbean.cardano.hdwallet.Wallet;
 
@@ -65,7 +68,9 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 /**
  * Thread-safe entry point with immutable configuration for compiling and
@@ -113,9 +118,12 @@ public final class FlowEngine {
     private final Map<String, ActiveExecution> activeExecutions = new ConcurrentHashMap<>();
     private final Map<ClaimIdentity, IdempotencyClaim> idempotencyClaims = new ConcurrentHashMap<>();
     private final SpendingResourceCoordinator spendingCoordinator;
+    private final BatchRunner.Runtime batches;
+    private final Set<String> activeBatchInputs = ConcurrentHashMap.newKeySet();
 
     private FlowEngine(Builder builder) {
         this.backendVisibilityChecks = builder.backendVisibilityChecks;
+        this.batches = builder.batches;
         this.utxoSupplier = Objects.requireNonNull(builder.utxoSupplier, "utxoSupplier");
         this.protocolParamsSupplier = Objects.requireNonNull(builder.protocolParamsSupplier, "protocolParamsSupplier");
         this.transactionProcessor = Objects.requireNonNull(builder.transactionProcessor, "transactionProcessor");
@@ -195,6 +203,7 @@ public final class FlowEngine {
                 new DefaultProtocolParamsSupplier(epochService),
                 new DefaultTransactionProcessor(transactionService),
                 new DefaultChainDataSupplier(blockService, transactionService))
+                .backend(backendService)
                 .backendVisibilityChecks(true)
                 .scriptSupplier(FlowExecutor.backendScriptSupplier(backendService));
     }
@@ -448,13 +457,23 @@ public final class FlowEngine {
                                 && Objects.equals(inclusion.blockHash(), result.inclusion().blockHash()))) {
                     inclusions.add(result.inclusion());
                 }
+                var inputs = old.spentInputs();
+                if (result.inclusion() != null && old.signedPayload() instanceof SignedPayload.InlineCbor inline
+                        && RawTx.of(inline.cbor()).bodyField(23).isPresent()) {
+                    var batch = BatchSnapshot.capture(inline.cbor());
+                    inputs = (result.state() == AttemptState.FAILED ? batch.collateral() : batch.spends())
+                            .stream().map(input -> input.getTransactionId() + "#" + input.getIndex()).toList();
+                }
                 attempts.put(key, new FlowAttemptSnapshot(old.stepId(), old.attemptNumber(),
                         result.state(), old.signedPayload(), old.validFromSlot(), old.validToSlot(),
-                        old.spentInputs(), inclusions, clock.instant(),
+                        inputs, inclusions, clock.instant(),
                         result.error() != null ? result.error().code() : null));
                 data.put(DurableExecutionPersistence.ATTEMPTS_KEY, Map.copyOf(attempts));
-                FlowExecutionState state = result.state() == AttemptState.RECOVERY_REQUIRED
-                        ? FlowExecutionState.RECOVERY_REQUIRED : FlowExecutionState.RUNNING;
+                FlowExecutionState state = switch (result.state()) {
+                    case RECOVERY_REQUIRED -> FlowExecutionState.RECOVERY_REQUIRED;
+                    case FAILED -> FlowExecutionState.FAILED;
+                    default -> FlowExecutionState.RUNNING;
+                };
                 return current.withState(state, clock.instant(), data);
             });
             return result;
@@ -753,6 +772,7 @@ public final class FlowEngine {
                      ActiveExecution active, CompletableFuture<FlowExecutionResult> completion,
                      AtomicBoolean cancelled, ExecutionJournalSession journal) {
         SpendingResourceCoordinator.Acquisition spendingAcquisition = null;
+        Set<String> batchInputs = new TreeSet<>();
         DurableLeaseGuard leases = store != null
                 ? new DurableLeaseGuard(store, clock, leaseDuration, maintenanceExecutor) : null;
         Instant started = clock.instant();
@@ -808,6 +828,20 @@ public final class FlowEngine {
                     .withScriptSupplier(scriptSupplier)
                     .withTxEvaluator(txEvaluatorFactory)
                     .withListener(eventListener(journal, compiled));
+            if (batches != null) {
+                var acquired = spendingAcquisition.identities();
+                facade.withBatches(batches, batch -> {
+                    for (var input : batch.reservations()) {
+                        String id = "utxo:" + input.getTransactionId() + "#" + input.getIndex();
+                        if (batchInputs.contains(id)) continue;
+                        if (!activeBatchInputs.add(id))
+                            throw new FlowExecutionException("Another batch has reserved " + id);
+                        batchInputs.add(id);
+                        if (leases != null && !acquired.contains(id))
+                            leases.acquireResource(id, request.getExecutionId(), ownerToken);
+                    }
+                });
+            }
             if (store != null) {
                 facade.withPersistencePort(new DurableExecutionPersistence(
                         journal, compiled.getExplicitConsumers()));
@@ -839,7 +873,10 @@ public final class FlowEngine {
                     && compiled.getExecutionPlan().getExecutionSettings().getRollbackPolicy() != null
                     && compiled.getExecutionPlan().getExecutionSettings().getRollbackPolicy().action()
                     == com.bloxbean.cardano.client.txflow.config.RollbackAction.PAUSE_FOR_RECOVERY;
-            if (pauseRollback) {
+            // An earlier accepted transaction can still land if a dependent build or submission fails.
+            boolean pendingChain = batches != null && FlowExecutionContext.containsBatches(compiled.getExecutionPlan())
+                    && legacy.getStepResults().stream().anyMatch(step -> step.getStatus() == FlowStatus.IN_PROGRESS);
+            if (pauseRollback || pendingChain) {
                 state = FlowExecutionState.RECOVERY_REQUIRED;
             }
             FlowError error;
@@ -861,11 +898,11 @@ public final class FlowEngine {
                 boolean safeToRedrive = store != null || request.getIdempotencyKey() != null;
                 error = legacy.getError() != null
                         ? new FlowError(persistenceFailure != null ? persistenceFailure.getCode()
-                                : reconciliationFailure != null || pauseRollback || confirmationTimeout
+                                : reconciliationFailure != null || pauseRollback || confirmationTimeout || pendingChain
                                     ? "TXFLOW_RECOVERY_REQUIRED" : "TXFLOW_EXECUTION_FAILED",
-                                pauseRollback ? FlowErrorCategory.RECOVERY : classify(legacy.getError()),
+                                pauseRollback || pendingChain ? FlowErrorCategory.RECOVERY : classify(legacy.getError()),
                                 legacy.getError().getMessage(), null,
-                                (reconciliationFailure != null || pauseRollback || confirmationTimeout)
+                                (reconciliationFailure != null || pauseRollback || confirmationTimeout || pendingChain)
                                         && safeToRedrive)
                         : null;
             }
@@ -964,6 +1001,7 @@ public final class FlowEngine {
                     }
                 }
             }
+            activeBatchInputs.removeAll(batchInputs);
             if (spendingAcquisition != null) spendingAcquisition.close();
             activeExecutions.remove(request.getExecutionId(), active);
         }
@@ -1212,6 +1250,8 @@ public final class FlowEngine {
         private ScriptRegistry scriptRegistry;
         private FlowExtensions extensions = FlowExtensions.NONE;
         private ScriptSupplier scriptSupplier;
+        private BackendService backend;
+        private BatchRunner.Runtime batches;
         private BiFunction<UtxoSupplier, ProtocolParamsSupplier, TransactionEvaluator> txEvaluatorFactory;
         private FlowExecutionStore store;
         private Duration leaseDuration;
@@ -1354,6 +1394,23 @@ public final class FlowEngine {
          * @return this builder
          */
         public Builder scriptSupplier(ScriptSupplier value) { this.scriptSupplier = value; return this; }
+
+        private Builder backend(BackendService backend) {
+            this.backend = backend;
+            return this;
+        }
+
+        /**
+         * Opt into Dijkstra steps in sequential, pipelined and batch flows. The application resolves pinned artifacts and
+         * supplies local approval and signing policy for the named step on every build.
+         * Requires a backend that reports the parent transaction's script validity.
+         */
+        public Builder nestedTransactions(Function<String, byte[]> resolver, BiConsumer<String, BatchContext> authorize) {
+            if (backend == null)
+                throw new IllegalStateException("Nested execution requires FlowEngine.builder(backendService)");
+            batches = new BatchRunner.Runtime(backend, Objects.requireNonNull(resolver), Objects.requireNonNull(authorize));
+            return this;
+        }
 
         /**
          * Supplies the script-cost evaluator for {@code TxPlan} steps, created per step from the

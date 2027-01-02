@@ -37,6 +37,69 @@ class TxPlanSchemaConformanceTest {
     private static final int FLOOR_DOCS = 4;
 
     @Test
+    void sponsoredBatchRequiresOrderedPinnedChildren() {
+        var yaml = """
+                mode: nested_transaction
+                max_collateral: 3000000
+                sub_transactions:
+                  - signed_ref: store://alice
+                    expected_tx_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    expected_cbor_hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                context:
+                  fee_payer_ref: account://sponsor
+                  max_fee: 500000
+                """;
+        var plan = TxPlan.from(yaml);
+        assertThat(TxPlanSchemaSupport.validate(yaml)).isEmpty();
+        assertThat(TxPlanSchemaSupport.validate(plan.toYaml())).isEmpty();
+        assertThat(TxPlanSchemaSupport.validate(yaml.replace("nested_transaction", "sub_transaction"))).isNotEmpty();
+        assertThat(TxPlanSchemaSupport.validate(yaml.replace("expected_cbor_hash", "unknown"))).isNotEmpty();
+        assertThat(TxPlanSchemaSupport.validate(yaml.replace("500000", "-1"))).isNotEmpty();
+    }
+
+    @Test
+    void scriptGuardRequiresOneChildArgumentAndAnExactHash() {
+        String hash = "ab".repeat(28);
+        String yaml = """
+                mode: sub_transaction
+                required_top_level_script: {hash: "%s", argument_cbor: "d87980"}
+                transaction:
+                  - tx:
+                      from: %s
+                """.formatted(hash, SENDER);
+        assertThat(TxPlanSchemaSupport.validate(yaml)).isEmpty();
+        assertThat(TxPlan.from(TxPlan.from(yaml).toYaml()).getRequiredTopLevelScript()).isEqualTo(hash);
+        for (String invalid : List.of(yaml.replace(hash, "00"), yaml.replace("d87980", "xyz"),
+                yaml.replace("argument_cbor", "unknown"), yaml + "required_top_level_key: " + hash)) {
+            assertThat(TxPlanSchemaSupport.validate(invalid)).isNotEmpty();
+            assertThatThrownBy(() -> TxPlan.from(invalid)).isInstanceOf(RuntimeException.class);
+        }
+    }
+
+    @Test
+    void orderTermsAreSpecificToTheirPlanMode() {
+        var yaml = """
+                mode: sub_transaction
+                script_budget: {memory: 100000, steps: 10000000}
+                balance:
+                  offer: [{unit: lovelace, quantity: 10000000}]
+                context:
+                  valid_to_slot: 200
+                transaction:
+                  - tx:
+                      from: %s
+                """.formatted(SENDER);
+        assertThat(TxPlanSchemaSupport.validate(yaml)).isEmpty();
+        assertThat(TxPlanSchemaSupport.validate(TxPlan.from(yaml).toYaml())).isEmpty();
+        for (String invalid : List.of(yaml.replace("steps: 10000000", "steps: 0"),
+                yaml.replace("balance:", "settle:"), yaml.replace("10000000", "-1"),
+                yaml.replace("offer:", "exact: true\n  offer:"), yaml.replace("mode: sub_transaction", ""))) {
+            assertThat(TxPlanSchemaSupport.validate(invalid)).isNotEmpty();
+            assertThatThrownBy(() -> TxPlan.from(invalid)).isInstanceOf(RuntimeException.class);
+        }
+    }
+
+    @Test
     void samplesCoverEveryIntentTypeAndValidate() {
         Map<String, String> samples = IntentSamples.documents();
 

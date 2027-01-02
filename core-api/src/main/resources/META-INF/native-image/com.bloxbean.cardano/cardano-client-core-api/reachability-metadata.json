@@ -728,6 +728,10 @@
         {
           "name": "getTxHash",
           "parameterTypes": []
+        },
+        {
+          "name": "getValidContract",
+          "parameterTypes": []
         }
       ]
     },

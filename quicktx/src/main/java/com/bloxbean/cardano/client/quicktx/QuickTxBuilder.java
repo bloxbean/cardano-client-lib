@@ -35,6 +35,7 @@ import com.bloxbean.cardano.client.quicktx.signing.SignerRegistry;
 import com.bloxbean.cardano.client.quicktx.signing.SignerScopes;
 import com.bloxbean.cardano.client.spec.Era;
 import com.bloxbean.cardano.client.spec.Script;
+import com.bloxbean.cardano.client.transaction.spec.SignedSubTx;
 import com.bloxbean.cardano.client.transaction.spec.Transaction;
 import com.bloxbean.cardano.client.transaction.spec.TransactionInput;
 import com.bloxbean.cardano.client.transaction.spec.script.NativeScript;
@@ -53,6 +54,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -202,6 +204,45 @@ public class QuickTxBuilder {
         return new TxContext(txs);
     }
 
+    static void resolveSender(Tx tx, String ref, SignerRegistry registry) {
+        if (registry == null)
+            throw new TxBuildException("fromRef set but no SignerRegistry configured");
+        SignerBinding binding = registry.resolve(ref)
+                .orElseThrow(() -> new TxBuildException("Unable to resolve fromRef: " + ref));
+        if (binding.asWallet().isPresent())
+            tx.from(binding.asWallet().get());
+        else
+            tx.from(binding.preferredAddress().orElseThrow(() ->
+                    new TxBuildException("Resolved fromRef has neither wallet nor preferred address: " + ref)));
+    }
+
+    /** Build a sponsor for signed children with optional explicit settlement. Offline only, pending strict Dijkstra decoding. */
+    public BatchContext composeBatch(SignedSubTx... children) {
+        if (!extensions.isEmpty())
+            throw new TxBuildException("Extensions are unsupported for sponsored batches");
+        return new BatchContext(this, backendScriptSupplier, List.of(children));
+    }
+
+    /** Resolve signed children in plan order and verify both pins before selecting sponsor funds. */
+    public BatchContext composeBatch(TxPlan plan, Function<String, byte[]> resolver) {
+        var refs = plan.getSubTransactions();
+        var children = refs.stream().map(ref -> SignedSubTx.fromCbor(resolver.apply(ref.signedRef()),
+                ref.expectedTxId(), ref.expectedCborHash())).toArray(SignedSubTx[]::new);
+        return composeBatch(children).applyPlan(plan);
+    }
+
+    /** Prepare a fee-free Dijkstra child for offline signing. */
+    public SubTxContext composeSubTx(Tx tx) {
+        return composeSubTx(TxPlan.subTransaction(tx));
+    }
+
+    /** Prepare a portable child plan without granting it submission or signer authority. */
+    public SubTxContext composeSubTx(TxPlan plan) {
+        if (!extensions.isEmpty())
+            throw new TxBuildException("Extensions are unsupported for sub-transactions");
+        return new SubTxContext(utxoSupplier, protocolParamsSupplier, backendScriptSupplier, plan);
+    }
+
     /**
      * Create TxContext from a TxPlan with automatic property mapping.
      * This method maps TxPlan context properties to the corresponding TxContext methods.
@@ -218,6 +259,10 @@ public class QuickTxBuilder {
         if (plan == null)
             throw new TxBuildException("TxPlan cannot be null");
 
+        if (plan.isNestedTransaction())
+            throw new TxBuildException("Use composeBatch for a nested_transaction");
+        if (plan.isSubTransaction())
+            throw new TxBuildException("A sub_transaction cannot be submitted independently. Use composeSubTx");
         List<AbstractTx<?>> transactions = plan.getTxs();
         if (transactions == null || transactions.isEmpty())
             throw new TxBuildException("TxPlan must contain at least one transaction");
@@ -640,18 +685,7 @@ public class QuickTxBuilder {
                         Tx regularTx = (Tx) tx;
                         String fromRef = regularTx.getFromRef();
                         if (fromRef != null && !fromRef.isBlank()) {
-                            var bindingOpt = effectiveRegistry.resolve(fromRef);
-                            if (bindingOpt.isEmpty())
-                                throw new TxBuildException("Unable to resolve fromRef: " + fromRef);
-                            var binding = bindingOpt.get();
-                            // Prefer wallet when available; else preferred address
-                            if (binding.asWallet().isPresent()) {
-                                regularTx.from(binding.asWallet().get());
-                            } else if (binding.preferredAddress().isPresent()) {
-                                regularTx.from(binding.preferredAddress().get());
-                            } else {
-                                throw new TxBuildException("Resolved fromRef has neither wallet nor preferred address: " + fromRef);
-                            }
+                            resolveSender(regularTx, fromRef, effectiveRegistry);
                         }
                     }
                 }

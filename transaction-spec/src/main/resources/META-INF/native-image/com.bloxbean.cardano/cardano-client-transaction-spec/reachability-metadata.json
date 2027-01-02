@@ -645,6 +645,36 @@
       "condition": {
         "typeReached": "com.fasterxml.jackson.databind.ObjectMapper"
       },
+      "type": "com.bloxbean.cardano.client.transaction.spec.SignedSubTx",
+      "allDeclaredConstructors": true,
+      "allDeclaredFields": true,
+      "methods": [
+        {
+          "name": "getCborHash",
+          "parameterTypes": []
+        },
+        {
+          "name": "getInputs",
+          "parameterTypes": []
+        },
+        {
+          "name": "getSignerHashes",
+          "parameterTypes": []
+        },
+        {
+          "name": "getTxId",
+          "parameterTypes": []
+        },
+        {
+          "name": "getValidTo",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "condition": {
+        "typeReached": "com.fasterxml.jackson.databind.ObjectMapper"
+      },
       "type": "com.bloxbean.cardano.client.transaction.spec.SubTransaction",
       "allDeclaredConstructors": true,
       "allDeclaredFields": true,
