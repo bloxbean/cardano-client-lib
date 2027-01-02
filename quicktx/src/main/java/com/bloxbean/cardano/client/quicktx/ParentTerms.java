@@ -4,6 +4,7 @@ import com.bloxbean.cardano.client.exception.CborDeserializationException;
 import com.bloxbean.cardano.client.exception.CborSerializationException;
 import com.bloxbean.cardano.client.function.exception.TxBuildException;
 import com.bloxbean.cardano.client.plutus.blueprint.model.PlutusVersion;
+import com.bloxbean.cardano.client.plutus.spec.ExUnits;
 import com.bloxbean.cardano.client.plutus.spec.PlutusData;
 import com.bloxbean.cardano.client.plutus.spec.PlutusScript;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
@@ -11,6 +12,7 @@ import com.bloxbean.cardano.client.plutus.spec.PlutusV4Script;
 import com.bloxbean.cardano.client.plutus.spec.RedeemerTag;
 import com.bloxbean.cardano.client.quicktx.intent.CollectFromIntent;
 import com.bloxbean.cardano.client.quicktx.intent.PaymentIntent;
+import com.bloxbean.cardano.client.quicktx.intent.ScriptCollectFromIntent;
 import com.bloxbean.cardano.client.quicktx.intent.ScriptMintingIntent;
 import com.bloxbean.cardano.client.quicktx.intent.ScriptValidatorAttachmentIntent;
 import com.bloxbean.cardano.client.transaction.spec.TransactionInput;
@@ -25,11 +27,38 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /** Snapshot local authorization separately from the net exchange. */
-record ParentTerms(String sender, String change, List<TransactionInput> inputs, List<TransactionOutput> outputs, Mint mint) {
+record ParentTerms(String sender, String change, List<TransactionInput> inputs, List<TransactionOutput> outputs,
+                   Mint mint, List<Spend> spends) {
+    record Spend(TransactionInput input, String scriptHex, String redeemerHex, long memory, long steps) {
+        ExUnits units() {
+            return new ExUnits(BigInteger.valueOf(memory), BigInteger.valueOf(steps));
+        }
+
+        PlutusV4Script script() {
+            return PlutusV4Script.builder().cborHex(scriptHex).build();
+        }
+
+        String hash() {
+            try {
+                return script().getPolicyId();
+            } catch (CborSerializationException e) {
+                throw new TxBuildException("Invalid parent spending validator", e);
+            }
+        }
+    }
+
+    static PlutusData redeemer(String hex) {
+        try {
+            return PlutusData.deserialize(HexUtil.decodeHexString(hex));
+        } catch (CborDeserializationException e) {
+            throw new TxBuildException("Invalid parent redeemer", e);
+        }
+    }
+
     record Mint(String policy, PlutusVersion version, String scriptHex, String redeemerHex,
                 Map<String, BigInteger> assets, long memory, long steps) {
         static Mint from(ScriptMintingIntent intent, ScriptValidatorAttachmentIntent validator, Long memory, Long steps) {
-            if (intent == null && validator == null && memory == null && steps == null)
+            if (intent == null && validator == null)
                 return null;
             if (intent == null || validator == null || memory == null || steps == null || memory <= 0 || steps <= 0
                     || validator.getRole() != RedeemerTag.Mint || validator.hasScriptReference()
@@ -66,14 +95,6 @@ record ParentTerms(String sender, String change, List<TransactionInput> inputs, 
                     : PlutusV4Script.builder().cborHex(scriptHex).build();
         }
 
-        PlutusData redeemer() {
-            try {
-                return PlutusData.deserialize(HexUtil.decodeHexString(redeemerHex));
-            } catch (CborDeserializationException e) {
-                throw new TxBuildException("Invalid parent mint redeemer", e);
-            }
-        }
-
         Value value() {
             var value = Value.fromCoin(BigInteger.ZERO);
             for (var asset : new TreeMap<>(assets).entrySet())
@@ -88,6 +109,8 @@ record ParentTerms(String sender, String change, List<TransactionInput> inputs, 
             throw new TxBuildException("Expected a plain parent funded by the fee payer");
         var inputs = new ArrayList<TransactionInput>();
         var outputs = new ArrayList<TransactionOutput>();
+        var collects = new ArrayList<ScriptCollectFromIntent>();
+        ScriptValidatorAttachmentIntent spending = null;
         ScriptMintingIntent mint = null;
         ScriptValidatorAttachmentIntent validator = null;
         for (var intent : tx.effectiveIntentions()) {
@@ -105,14 +128,33 @@ record ParentTerms(String sender, String change, List<TransactionInput> inputs, 
                 outputs.add(output);
             } else if (mint == null && intent.getClass() == ScriptMintingIntent.class) {
                 mint = (ScriptMintingIntent) intent;
+            } else if (intent.getClass() == ScriptCollectFromIntent.class) {
+                collects.add((ScriptCollectFromIntent) intent.resolveVariables(Map.of()));
+            } else if (intent.getClass() == ScriptValidatorAttachmentIntent.class && spending == null
+                    && ((ScriptValidatorAttachmentIntent) intent).getRole() == RedeemerTag.Spend) {
+                spending = (ScriptValidatorAttachmentIntent) intent;
             } else if (validator == null && intent.getClass() == ScriptValidatorAttachmentIntent.class) {
                 validator = (ScriptValidatorAttachmentIntent) intent;
             } else {
                 throw new TxBuildException("Unsupported parent intent " + intent.getType());
             }
         }
+        var policy = Mint.from(mint, validator, memory, steps);
+        var spends = new ArrayList<Spend>();
+        if (!collects.isEmpty() || spending != null) {
+            if (spending == null || collects.isEmpty() || spending.hasScriptReference()
+                    || spending.getScriptVersion() != PlutusVersion.v4
+                    || memory == null || steps == null || memory <= 0 || steps <= 0)
+                throw new TxBuildException("Expected fixed parent spends, one inline V4 validator and a positive budget");
+            spending.validate();
+            for (var collect : collects)
+                spends.add(new Spend(SubTxContext.fixedSpend(collect), spending.getScriptHex(),
+                        SubTxContext.spendRedeemer(collect).serializeToHex(), memory, steps));
+        } else if (policy == null && (memory != null || steps != null)) {
+            throw new TxBuildException("Parent budget requires a script purpose");
+        }
         return new ParentTerms(tx.getSender(), tx.changeAddress, List.copyOf(inputs), List.copyOf(outputs),
-                Mint.from(mint, validator, memory, steps));
+                policy, List.copyOf(spends));
     }
 
     String destination(String payer) {

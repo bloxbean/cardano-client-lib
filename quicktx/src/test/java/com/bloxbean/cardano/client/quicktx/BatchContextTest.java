@@ -1,6 +1,7 @@
 package com.bloxbean.cardano.client.quicktx;
 
 import com.bloxbean.cardano.client.account.Account;
+import com.bloxbean.cardano.client.address.AddressProvider;
 import com.bloxbean.cardano.client.api.UtxoSupplier;
 import com.bloxbean.cardano.client.api.common.OrderEnum;
 import com.bloxbean.cardano.client.api.model.Amount;
@@ -10,6 +11,8 @@ import com.bloxbean.cardano.client.common.model.Networks;
 import com.bloxbean.cardano.client.function.exception.TxBuildException;
 import com.bloxbean.cardano.client.plutus.spec.ConstrPlutusData;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
+import com.bloxbean.cardano.client.plutus.spec.PlutusV4Script;
+import com.bloxbean.cardano.client.plutus.spec.RedeemerTag;
 import com.bloxbean.cardano.client.quicktx.serialization.SignedSubTxRef;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlan;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlanCodec;
@@ -25,7 +28,10 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static com.bloxbean.cardano.client.function.helper.SignerProviders.subSignerFrom;
@@ -84,6 +90,48 @@ class BatchContextTest {
 
     private BatchContext authorize(BatchContext context) {
         return context.feePayer(BOB.baseAddress()).currentSlot(20).maxFee(Amount.ada(1)).withSigner(subSignerFrom(BOB));
+    }
+
+    @Test
+    void parentSpendingRequiresTheApprovedInputValidatorRedeemerAndBudget() throws Exception {
+        var child = child(payment, 100);
+        var validator = PlutusV4Script.builder().cborHex("46450102002499").build();
+        var escrow = fund("ef", ALICE, Amount.ada(6));
+        escrow.setAddress(AddressProvider.getEntAddress(validator, Networks.preprod()).toBech32());
+        escrow.setInlineDatum(ConstrPlutusData.of(0).serializeToHex());
+        fund("bc", BOB, Amount.ada(2));
+        var claim = new Tx().collectFrom(escrow, ConstrPlutusData.of(0)).attachSpendingValidator(validator)
+                .withChangeAddress(CHARLIE.baseAddress());
+        var plan = TxPlan.nestedTransaction(SignedSubTxRef.of("store://child", child))
+                .addTransaction(claim).scriptBudget(100_000, 10_000_000);
+        var batch = authorize(builder.composeBatch(TxPlan.from(plan.toYaml()), ref -> child.toCbor()))
+                .maxCollateral(Amount.ada(2)).withEvaluator(bytes ->
+                        List.of(new BatchEvaluator.Usage(null, RedeemerTag.Spend, 1, 100_000, 10_000_000)));
+        assertThatThrownBy(batch::buildAndSign).hasMessageContaining("local approval");
+        var other = new Tx().collectFrom(escrow, ConstrPlutusData.of(1)).attachSpendingValidator(validator)
+                .withChangeAddress(CHARLIE.baseAddress());
+        assertThatThrownBy(() -> batch.parent(other, 100_000, 10_000_000).buildAndSign()).hasMessageContaining("differs");
+        assertThatThrownBy(() -> batch.parent(claim, 99_999, 10_000_000).buildAndSign()).hasMessageContaining("differs");
+        params.setMaxTxExMem("99999");
+        params.setMaxTxExSteps("10000000");
+        batch.parent(claim, 100_000, 10_000_000);
+        assertThatThrownBy(batch::buildAndSign).hasMessageContaining("aggregate execution budget");
+        params.setMaxTxExMem("100000");
+        params.setPriceMem(BigDecimal.valueOf(0.05));
+        params.setPriceStep(BigDecimal.valueOf(0.0001));
+        params.setCollateralPercent(BigDecimal.valueOf(150));
+        params.setMaxCollateralInputs(3);
+        params.setCostModelsRaw(new LinkedHashMap<>(Map.of("PlutusV4", Collections.nCopies(369, 0L))));
+        var signed = batch.buildAndSign();
+        var body = RawTx.of(signed);
+        assertThat(body.outputs().get(0).addressBytes().orElseThrow()).isEqualTo(CHARLIE.getBaseAddress().getBytes());
+        assertThat(body.redeemers()).singleElement().satisfies(r -> assertThat(r.index()).isEqualTo(1));
+        batch.verifyForResubmission(signed);
+        escrow.setInlineDatum(null);
+        assertThatThrownBy(batch::buildAndSign).hasMessageContaining("validator and inline datum");
+        escrow.setInlineDatum(ConstrPlutusData.of(0).serializeToHex());
+        escrow.setAddress(ALICE.baseAddress());
+        assertThatThrownBy(batch::buildAndSign).hasMessageContaining("validator and inline datum");
     }
 
     @Test
@@ -178,6 +226,33 @@ class BatchContextTest {
         params.setProtocolMajorVer(12);
         params.setMaxTxSize(150);
         assertThatThrownBy(ctx::buildAndSign).hasMessageContaining("size");
+    }
+
+    @Test
+    void replayRequiresTheSameAuthorizationAndFreshInputsButNoNewSignature() {
+        var signed = child(payment, 100);
+        var bytes = batch(signed).buildAndSign();
+        var local = builder.composeBatch(signed).feePayer(BOB.baseAddress()).maxFee(Amount.ada(1)).currentSlot(30);
+        local.verifyForResubmission(bytes);
+        assertThatThrownBy(() -> local.currentSlot(100).verifyForResubmission(bytes)).hasMessageContaining("validity");
+        assertThatThrownBy(() -> local.currentSlot(50).maxFee(Amount.lovelace(BigInteger.ONE)).verifyForResubmission(bytes))
+                .hasMessageContaining("maxFee");
+        local.maxFee(Amount.ada(1));
+        var altered = bytes.clone();
+        altered[altered.length - 3] ^= 1;
+        assertThatThrownBy(() -> local.verifyForResubmission(altered)).isInstanceOf(RuntimeException.class);
+        live.remove(payment);
+        assertThatThrownBy(() -> local.verifyForResubmission(bytes)).hasMessageContaining("Spent");
+    }
+
+    @Test
+    void anUnboundedSeriesOfDistinctPagesCannotKeepAnInputLookupRunning() {
+        var signed = child(payment, 100);
+        live.clear();
+        for (int i = 0; i < 101; i++)
+            live.add(utxo("%02x".formatted(i), ALICE, Amount.ada(2)));
+        live.add(payment);
+        assertThatThrownBy(() -> batch(signed).buildAndSign()).hasMessageContaining("page limit");
     }
 
     @Test

@@ -1,6 +1,10 @@
 package com.bloxbean.cardano.client.txflow.exec;
 
+import com.bloxbean.cardano.client.api.UtxoSupplier;
+import com.bloxbean.cardano.client.api.exception.ApiException;
 import com.bloxbean.cardano.client.api.model.Utxo;
+import com.bloxbean.cardano.client.backend.api.BackendService;
+import com.bloxbean.cardano.client.transaction.spec.Transaction;
 import com.bloxbean.cardano.client.transaction.spec.TransactionInput;
 import com.bloxbean.cardano.client.txflow.result.FlowStepResult;
 import com.bloxbean.cardano.client.txflow.FlowStep;
@@ -28,8 +32,12 @@ import java.util.concurrent.ConcurrentHashMap;
 public class FlowExecutionContext {
     private final String flowId;
     private final String executionId;
+    private final boolean nestedFlow;
+    private final Set<String> includedProducers = ConcurrentHashMap.newKeySet();
     private final Map<String, Object> variables;
     private final Map<String, FlowStepResult> stepResults = new ConcurrentHashMap<>();
+    private final Map<String, List<TransactionInput>> collateral = new ConcurrentHashMap<>();
+    private final Map<String, BatchRunner.Prepared> pendingBatches = new ConcurrentHashMap<>();
     private final Map<String, Utxo> namedOutputs = new ConcurrentHashMap<>();
     private final Map<TxPlan, String> planSnapshots = Collections.synchronizedMap(new IdentityHashMap<>());
 
@@ -53,6 +61,23 @@ public class FlowExecutionContext {
     }
 
     FlowExecutionContext(String flowId, String executionId, Map<String, Object> variables) {
+        this(flowId, executionId, variables, false);
+    }
+
+    FlowExecutionContext(TxFlow flow, String executionId) {
+        this(flow.getId(), executionId, flow.getVariables(), containsBatches(flow));
+    }
+
+    static boolean containsBatches(TxFlow flow) {
+        return flow.getSteps().stream().anyMatch(step -> step.hasTxPlan() && step.getTxPlan().isNestedTransaction());
+    }
+
+    boolean isNestedFlow() {
+        return nestedFlow;
+    }
+
+    private FlowExecutionContext(String flowId, String executionId, Map<String, Object> variables, boolean nestedFlow) {
+        this.nestedFlow = nestedFlow;
         this.flowId = flowId;
         this.executionId = Objects.requireNonNull(executionId, "executionId");
         this.variables = new ConcurrentHashMap<>(variables != null ? variables : Collections.emptyMap());
@@ -184,6 +209,71 @@ public class FlowExecutionContext {
      */
     public void recordStepResult(String stepId, FlowStepResult result) {
         stepResults.put(stepId, result);
+    }
+
+    void recordPendingBatch(FlowStep step, BatchRunner.Prepared prepared) {
+        pendingBatches.put(step.getId(), prepared);
+        collateral.put(step.getId(), prepared.snapshot().collateral());
+        recordStepResult(step, prepared.result(step.getId()));
+    }
+
+    BatchRunner.Prepared pendingBatch(FlowStep step) {
+        return pendingBatches.get(step.getId());
+    }
+
+    // Inclusion belongs to the parent, even when a consumer spends a child output.
+    // A later 404 must never turn an observed output back into a local prediction.
+    boolean producerIncluded(BackendService backend, String hash) {
+        try {
+            switch (BatchSnapshot.observe(backend, hash)) {
+                case CONFIRMED -> includedProducers.add(hash);
+                case PHASE_TWO_FAILED -> throw new FlowExecutionException("Predecessor failed phase two: " + hash);
+                case UNOBSERVED -> {
+                    if (includedProducers.contains(hash)) throw new ReconciliationUncertainException(hash);
+                    return false;
+                }
+            }
+            return true;
+        } catch (ApiException e) {
+            throw new ReconciliationUncertainException(hash, e);
+        }
+    }
+
+    void verifyBatchInputs(BackendService backend, UtxoSupplier supplier, Transaction transaction) {
+        if (pendingBatches.isEmpty()) return;
+        var body = transaction.getBody();
+        var inputs = new HashSet<>(body.getInputs());
+        if (body.getCollateral() != null) inputs.addAll(body.getCollateral());
+        if (body.getReferenceInputs() != null) inputs.addAll(body.getReferenceInputs());
+        for (var entry : pendingBatches.entrySet()) {
+            var parent = entry.getValue().snapshot().payload().transactionHash();
+            Boolean included = null;
+            for (var output : getStepOutputs(entry.getKey())) {
+                var input = new TransactionInput(output.getTxHash(), output.getOutputIndex());
+                if (!inputs.contains(input)) continue;
+                if (included == null) included = producerIncluded(backend, parent);
+                if (included) BatchSnapshot.findLive(supplier, output.getAddress(), input);
+            }
+        }
+    }
+
+    void reserveOrdinaryInputs(FlowStep step, Transaction transaction) {
+        if (!nestedFlow) return;
+        var body = transaction.getBody();
+        var atRisk = body.getCollateral() == null ? List.<TransactionInput>of() : List.copyOf(body.getCollateral());
+        var unavailable = new HashSet<>(getAllSpentInputs());
+        collateral.forEach((id, inputs) -> {
+            if (!id.equals(step.getId())) unavailable.addAll(inputs);
+        });
+        if (body.getInputs().stream().anyMatch(unavailable::contains) || atRisk.stream().anyMatch(unavailable::contains))
+            throw new FlowExecutionException("Conflicting spend or collateral in step " + step.getId());
+        collateral.put(step.getId(), atRisk);
+    }
+
+    List<TransactionInput> unavailableInputs() {
+        var inputs = getAllSpentInputs();
+        collateral.values().forEach(inputs::addAll);
+        return inputs;
     }
 
     void recordStepResult(FlowStep step, FlowStepResult result) {

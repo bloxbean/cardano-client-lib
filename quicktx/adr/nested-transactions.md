@@ -375,7 +375,9 @@ batch under payment accounting. Reject the donation before that calculation.
 [UtxoSupplier.getTxOutput()](../../core-api/src/main/java/com/bloxbean/cardano/client/api/UtxoSupplier.java)
 can return an already spent output. Initially resolve its address and confirm the exact
 `(txId, index)` and value in that address's current UTxOs via `getPage()`, paging until found
-or exhausted. A backend with a direct unspent-by-reference query can use it instead. Report
+or exhausted. Limit each inspection and final check to 100 uncached pages across the batch.
+Reject oversized, repeated or inconsistent pages. Report unknown availability if the page limit
+is reached. A backend with a direct unspent-by-reference query can use it instead. Report
 spent or missing inputs separately from unknown availability (e.g. an incomplete query).
 Require verified availability before parent signing and recheck before submission. Fail on
 unknown status. For a pending predecessor, apply the dependency rules in D15. A later
@@ -439,12 +441,18 @@ and `.maxCollateral(amount)`. One separate ADA-only UTxO is at risk in full. The
 must return usage for every `(childIndex, tag, index)` in the final batch. The parent has
 a null child index.
 
-**Parent mint.** Use an existing `Tx.mintAsset` intent with a single inline V3 or V4 policy.
-Approve the mint, budget and payment routes locally through `.parent(tx, memory, steps)`.
-Account for minted value in both selection and the independent balance check. Reject a V3
-parent when the aggregate child delta is nonzero. A V4 parent may supply requested tokens
-only with matching local settlement authority. Parent script spending, V1–V2 policies and
-a parent mint combined with a script guard remain outside this subset.
+**Parent scripts.** Use `Tx.mintAsset` with a single inline V3 or V4 policy. Use
+`Tx.collectFrom(input, redeemer)` per fixed script input and `attachSpendingValidator` for
+one inline V4 validator. Require matching payment credentials and inline datums. Approve the
+inputs, validator, redeemers, mint, per-purpose budget and payment routes locally through
+`.parent(tx, memory, steps)`. Account for spent and minted value in selection and independently
+check conservation. Compute spending pointers from the sorted inputs after sponsor selection.
+A V4 parent can combine spending, minting and guarding. Include each validator once and charge
+each redeemer. Recompute the integrity hash whenever input selection changes. Keep a separate
+guard approval and budget. Supplying requested tokens still requires exact settlement authority.
+
+A V3 parent policy requires a zero aggregate child delta. Reject V3 mixed with V4 purposes
+in that parent. V1–V2 policies and parent reference validators remain outside this subset.
 
 **Sponsored escrow claim.** A child spends a 12 ADA escrow UTxO and pays 12 ADA to the
 beneficiary. The participant resolves the validator by hash, uses the input's inline datum
@@ -571,9 +579,9 @@ even when the document includes an expected delta.
 For fixed orders use `balance: {exact: true}` and approve the delta outside the plan.
 A parent's top-level `settle` uses the same `offer` and `request` arrays as the child's
 `balance`. Local `.settle(...)` remains mandatory for nonzero settlement. Pin explicit
-parent payments and change independently with `.parent(tx)`. For a parent mint, pin the
-budget as well. Use `script_budget: {memory: 100000, steps: 10000000}` for a child or
-parent mint. A parent can cap exposure with `max_collateral: 3000000` in lovelace.
+parent payments and change independently with `.parent(tx)`. For a parent mint or spend, pin the
+per-redeemer budget as well. Use `script_budget: {memory: 100000, steps: 10000000}` in a child
+or nested plan. A parent can cap exposure with `max_collateral: 3000000` in lovelace.
 Either mode can constrain `required_top_level_key`. A child may instead specify
 `required_top_level_script: {hash: "<script-hash>", argument_cbor: "<datum-hex>"}`.
 The [TxPlan schema](../src/main/resources/schema/txplan-v1.schema.json) covers these fields.
@@ -593,20 +601,27 @@ resolve completed predecessor outputs. For the other direction, capture a `Batch
 before application submission. Its `materialize` method requires confirmation and a live output
 at the exact parent or child ID and local index. This works with Java and YAML plans.
 
-**Sequential execution.** Use `FlowStep.withTxPlan` with a pinned nested plan or embed that
+**Execution.** Use `FlowStep.withTxPlan` with a pinned nested plan or embed that
 document under `transaction` in portable TxFlow v1. The runtime must opt in with
-`FlowEngine.builder(backend).nestedTransactions(resolver, authorize)`. A child alone
-cannot be a submission step. Require literal pins, local approval, a current slot and a
-confirmed parent with explicit phase-two success before using outputs. Reject nested
-`PIPELINED` and `BATCH` execution before submission. The table describes the general modes.
+`FlowEngine.builder(backend).nestedTransactions(resolver, authorize)`. Require literal
+pins, local approval and a current slot. A child alone cannot be a submission step.
+Ordinary steps in the same flow also use Dijkstra encoding.
 
-**Executor requirements.** Keep [ChainingMode](../../txflow/src/main/java/com/bloxbean/cardano/client/txflow/ChainingMode.java)
-independent of construction. A nested step has one confirmation lifecycle in any mode.
-Track pending outputs by their exact signed predecessor and index. For a dependent build,
-check against the verified chain inputs plus the ordered, locally validated predecessor
-effects. Before submission, require the predecessor submissions to have succeeded. Reconcile
-uncertain outcomes first. If the runtime cannot establish this dependency, reject the mode
-explicitly. Never treat a predicted output as a verified on-chain UTxO.
+The existing [ChainingMode](../../txflow/src/main/java/com/bloxbean/cardano/client/txflow/ChainingMode.java)
+controls submission order. Sequential execution waits for the parent to confirm with explicit
+phase-two success. Pipelined execution submits each step before building the next. Batch execution
+builds and signs every step before submitting any of them. Both chained modes submit in order,
+check each returned ID and stop on an uncertain submission. An earlier accepted transaction
+can still confirm. Keep its attempt available for recovery and reject automatic rollback rebuilds.
+
+**Pending outputs.** Build each nested step against a snapshot of earlier signed effects.
+Exclude prior spends and reserved collateral. Allow explicit inputs and address-based funding
+from `fundsFrom` or a selected dependency. `needs` alone only establishes ordering. On inclusion
+of a producer, use live UTxOs and require explicit phase-two success. A previously observed parent
+that disappears requires reconciliation. A missing or spent output cannot be restored from
+the local snapshot. Recheck the signed candidate before submission and expose successful
+nested outputs to callers only after confirmation. Use sequential execution when an evaluator
+cannot resolve pending inputs.
 
 Use the producer's [named output selector](../../txflow/src/main/java/com/bloxbean/cardano/client/txflow/model/FlowOutputSelector.java)
 to bind a child ID and local output index. For example, `settlement` binds `alice_change` to
@@ -630,8 +645,15 @@ These leases end with the execution and cannot prevent external spends. The reco
 coordinator requires explicit inclusion and validity for batches. It leaves an unobserved
 batch in `RECOVERY_REQUIRED` without resubmitting it. Rollback dependency checks include
 the signed child IDs as well as the parent ID.
-Reconcile an uncertain submission before retrying. Recheck availability, expiry, authorization
-and limits before sending any candidate.
+After signing and acquiring leases, the runner fetches a new slot and checks the
+signed candidate again before submission. Reconcile an uncertain submission before retrying.
+Only the application can initiate replay. After reconciliation, call
+`snapshot.reauthorize(backend, approval)` with fresh local approval for the ordered children.
+Reject an included transaction or an unknown backend result. For an absent parent, recheck
+the current slot, live inputs, fees, collateral, script evaluation and signing authority.
+`BatchContext.verifyForResubmission` reproduces the authorized candidate and verifies the
+original signature and exact byte equality. A different selection or encoding requires a
+fresh signature. Reauthorization returns the original bytes and never submits them.
 
 | Operation | Bytes to preserve | Signatures required |
 | --- | --- | --- |
@@ -655,10 +677,9 @@ before submission and share the atomic outcome across all members after submissi
 
 ### Follow-up decisions
 
-Before enabling direct workflow submission, specify durable reservations across executors,
-rollback of dependent steps, and retries after an uncertain submission. Decide separately
-whether TxFlow should produce signed artifacts or TxStream should aggregate them. Keep
-evaluator backend contracts with the V4 work. D12–D13 apply regardless of backend.
+Decide separately whether TxFlow should produce signed artifacts or TxStream should aggregate
+them.
+D12–D13 apply regardless of the evaluator backend.
 
 ## 7. Alternatives and trade-offs
 
@@ -680,31 +701,51 @@ The local prototype uses a restricted field list, shared Conway shape checks and
 checks for guards, V4 witnesses and reference scripts. Validation copies never participate in hashes
 or signatures. Devnet acceptance cannot replace independent ledger conformance tests.
 
-### Implementation status on 2027-01-01
+### Implementation status on 2027-01-02
 
 | Stage | Verified scope | Remaining work |
 | --- | --- | --- |
 | T0–T1 | Offline signing, pinned bytes, key sponsorship, stale inputs, reference-script fees and devnet confirmation | Strict Dijkstra decoding and fork vectors |
 | T2 | Automatic and exact swaps, request-only orders, expiry, two- and three-party netting | Wider ledger vectors |
 | T3 | Exact parent exchange, routed payments and change, token compensation and ADA subsidy | Recheck against fork parameters |
-| T4 | Key and script guards, combined V4 spend and mint, repeated pointers, V3/V4 parent minting, independent legacy balance, CIP-172, fixed budgets and capped collateral | Confirm existing V4 reference inputs on a compatible node, wider parent script support and negative ledger vectors |
-| T5 | Sequential Java and portable YAML submission, stored attempts, active input leases, child bindings, recovery, simulated rollback and phase-two failure | Live rollback and phase-two failure, crash and retry tests across processes, policy for reauthorizing replay |
+| T4 | V4 spending, minting, burns and guard checks, shared validators, repeated pointers, combined parent scripts, V3 independent balance, existing references, CIP-172 and aggregate limits | Independent fork vectors and full V3 cost model verification |
+| T5 | All three Java and YAML execution modes, mixed flows, leases, child bindings, cross-process recovery, explicit replay, live rollback and phase-two rejection | Confirm collateral consumption on a producer that includes phase-two-invalid transactions |
 | T6 | Ordinary merging unchanged. Nested work items rejected | Optional dedicated planner deferred |
 
 See [local devnet instructions](../README.md#run-the-nested-transaction-tests-on-yano)
 and [YanoDijkstraIT](../src/it/java/com/bloxbean/cardano/client/quicktx/YanoDijkstraIT.java).
-All 17 tests passed on a fresh local Yano 0.1.0-pre23 Dijkstra devnet using JuLC.
-One case stops after evaluation. The pre23 producer rejects an existing V4 reference
-script during Conway size decoding even after successful evaluation and mempool admission.
-The CIP-172 new-output case confirmed. JuLC warned that the devnet V3 cost model
-contained 251 of 369 expected entries. The simple policy confirmed, but the run cannot
-validate general V3 cost estimates. The sequential flow test blocked submission under
-a competing input lease, then confirmed two batches and recovered their signed identities.
-The second batch spent a named output from the first child.
-The retry test evaluated both child orderings, changed one signed budget, checked the unchanged
-sibling bytes and restored the final batch through an external payload resolver. Only the
-final candidate was submitted. Phase-two failure and rollback were simulated separately in
-[SubTxPlanTest](../../txflow/src/test/java/com/bloxbean/cardano/client/txflow/exec/SubTxPlanTest.java).
+All 33 cases passed on a disposable Dijkstra devnet with JuLC. The tested build combined
+[Yano #468](https://github.com/bloxbean/yano/pull/468) with
+[#473](https://github.com/bloxbean/yano/pull/473),
+[#474](https://github.com/bloxbean/yano/pull/474) and
+[#475](https://github.com/bloxbean/yano/pull/475) at the revisions pinned in the devnet
+instructions. The 32 cases that do not roll back the chain also passed on the shared devnet.
+All 15 tests in the [three CBOR conformance gates](../../.github/workflows/cbor-conformance.yml)
+passed with [dataset revision a5ce5c28](https://github.com/r2rationality/cardano-cbor-dataset/commit/a5ce5c28c8933ba85233d4989c0e3fe51a1d9d17).
+These cover the existing reader and model. M7b still requires the final fork rules and vectors.
+
+- A three-party exchange referenced an existing input spent by another child. The V4
+  reference-input case left the script UTxO unspent. The CIP-172 new-output case also confirmed.
+  A separate standalone V4 publication check reproduced [Yano #470](https://github.com/bloxbean/yano/issues/470)
+  on #468 alone and confirmed on the combined build. The V3 policy confirmed with the
+  [expected JuLC warning](https://github.com/bloxbean/yano/issues/471). The devnet inherits
+  all 251 entries of the Conway V3 cost model. Verification against fork parameters remains open.
+- A parent spent, minted and guarded with one V4 witness. Java and YAML produced identical bytes.
+  In all three modes, a portable flow spent two parent escrow inputs alongside a child mint.
+  A second flow rejected a competing lease and then spent a named child output. Mixed flows
+  chained an ordinary payment through a nested step and back. Refusing the second approval
+  left the first attempt signed in batch mode and submitted in pipelined mode.
+- Retry tests changed the child order and replaced a single signed budget while preserving sibling
+  bytes. A separate JVM submitted a stored signed batch and exited before recording the outcome.
+  Recovery observed confirmation and refused replay. An isolated rollback removed two batches,
+  including the child output that funded the second. Reauthorization of the dependent batch failed
+  until the first batch reconfirmed. Both batches then confirmed with their original signed bytes.
+- A failing guard stopped signing. Yano rejected an under-budget transaction at admission and
+  a replacement confirmed using the original inputs. The [mempool policy](https://github.com/bloxbean/yano/blob/cbc59da55090d01662e42ce7d5eed24e83cc6d13/runtime/src/test/java/org/yanoproject/runtime/mempool/LedgerMempoolTest.java#L683-L701)
+  prevents confirmed phase-two failure on this devnet. [SubTxPlanTest](../../txflow/src/test/java/com/bloxbean/cardano/client/txflow/exec/SubTxPlanTest.java)
+  simulates that outcome through the runner and recovery coordinator. Only collateral is consumed
+  and no normal outputs are exposed. A separate test advances the slot during signing and verifies
+  that an expired batch never reaches the submission API.
 
 ### Acceptance criteria for the complete target
 
@@ -742,4 +783,6 @@ inputs and parameters. Check backward compatibility of ordinary QuickTx, TxPlan 
 - **2026-12-31** Addressed [reviewer1](https://github.com/bloxbean/cardano-client-lib/pull/787#issuecomment-8228160437)
   and [reviewer2](https://github.com/bloxbean/cardano-client-lib/pull/787#issuecomment-8247204105)
   feedback on signing, sponsor limits, import checks, use cases and integration boundaries.
-- **2027-01-01** Recorded the offline API, portable terms, V4 execution, parent minting, sequential TxFlow, devnet evidence and release gates.
+- **2027-01-01** Recorded the offline API, portable terms, V4 execution, parent scripts, sequential TxFlow, explicit replay, devnet rollback evidence and release gates.
+- **2027-01-01** Extended nested TxFlow execution to pipelined and batch modes with pending output checks, mixed payments and recovery of partial submissions.
+- **2027-01-02** Recorded acceptance on the combined Yano build and the standalone V4 publication check.

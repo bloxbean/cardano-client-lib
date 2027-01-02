@@ -18,12 +18,14 @@ import com.bloxbean.cardano.client.quicktx.intent.CollectFromIntent;
 import com.bloxbean.cardano.client.quicktx.intent.FlowOutputRef;
 import com.bloxbean.cardano.client.quicktx.serialization.SignedSubTxRef;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlan;
+import com.bloxbean.cardano.client.quicktx.signing.DefaultSignerRegistry;
 import com.bloxbean.cardano.client.spec.Era;
 import com.bloxbean.cardano.client.transaction.raw.RawTx;
 import com.bloxbean.cardano.client.transaction.spec.Asset;
 import com.bloxbean.cardano.client.transaction.spec.SignedSubTx;
 import com.bloxbean.cardano.client.transaction.spec.TransactionInput;
 import com.bloxbean.cardano.client.transaction.spec.script.ScriptPubkey;
+import com.bloxbean.cardano.client.txflow.ChainingMode;
 import com.bloxbean.cardano.client.txflow.FlowStep;
 import com.bloxbean.cardano.client.txflow.TxFlow;
 import com.bloxbean.cardano.client.txflow.codec.FlowFormat;
@@ -48,6 +50,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -58,12 +63,15 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static com.bloxbean.cardano.client.function.helper.SignerProviders.signerFrom;
 import static com.bloxbean.cardano.client.function.helper.SignerProviders.subSignerFrom;
@@ -81,6 +89,7 @@ class YanoDijkstraIT {
     private final QuickTxBuilder builder = new QuickTxBuilder(backend);
     private final HttpClient client = HttpClient.newHttpClient();
     private ProtocolParams params;
+    private long expiry;
 
     @BeforeEach
     void requireDijkstra() throws Exception {
@@ -92,9 +101,13 @@ class YanoDijkstraIT {
         int epochLength = new ObjectMapper().readTree(response.body()).required("epoch_length").asInt();
         var deadline = Instant.now().plusSeconds(20);
         while (true) {
-            int slot = value(backend.getBlockService().getLatestBlock()).getEpochSlot();
-            if (slot >= 5 && slot < epochLength - 30)
+            var tip = value(backend.getBlockService().getLatestBlock());
+            int slot = tip.getEpochSlot();
+            if (slot >= 5 && slot < epochLength - 30) {
+                // Keep Plutus validity bounds inside the current epoch's forecast horizon.
+                expiry = tip.getSlot() + Math.min(600, epochLength - slot - 1);
                 break;
+            }
             if (Instant.now().isAfter(deadline))
                 throw new AssertionError("Yano did not leave the epoch transition window");
             Thread.sleep(250);
@@ -103,18 +116,18 @@ class YanoDijkstraIT {
         assertThat(params.getProtocolMajorVer()).isEqualTo(12);
     }
 
-    @Test
-    void durableFlowSubmitsPinnedBatchesAndSpendsNamedChildOutput() throws Exception {
+    @ParameterizedTest
+    @EnumSource(ChainingMode.class)
+    void durableFlowSubmitsPinnedBatchesAndSpendsNamedChildOutput(ChainingMode mode) throws Exception {
         var sponsor = fundedAccount();
         var nextPayer = new Account(Networks.testnet());
         var recipient = new Account(Networks.testnet());
-        long expiry = currentSlot() + 600;
-        var first = payment(fundedAccount(), nextPayer.baseAddress(), expiry);
-        var second = payment(fundedAccount(), recipient.baseAddress(), expiry);
+        var first = payment(fundedAccount(), nextPayer.baseAddress());
+        var second = payment(fundedAccount(), recipient.baseAddress());
         var artifacts = Map.of("store://first", first.toCbor(), "store://second", second.toCbor());
         var funding = new Tx();
         funding.addIntention(CollectFromIntent.builder().utxoRefs(List.of(new FlowOutputRef("first", "funds"))).build());
-        var flow = TxFlow.builder("nested")
+        var flow = TxFlow.builder("nested").withChainingMode(mode)
                 .addStep(FlowStep.builder("first")
                         .withTxPlan(TxPlan.nestedTransaction(SignedSubTxRef.of("store://first", first)))
                         .bindOutput("funds", FlowOutputSelector.child(first.getTxId(), 0))
@@ -126,6 +139,7 @@ class YanoDijkstraIT {
         var codec = TxFlowCodec.standard();
         String yaml = codec.write(flow, FlowWriteOptions.of(FlowFormat.YAML, FlowSchemaVersion.V1));
         var restored = codec.parse(yaml, FlowParseOptions.serverDefaults()).requireFlow();
+        assertThat(restored.getExecutionSettings().getChainingMode()).isEqualTo(mode);
         var store = new InMemoryFlowExecutionStore();
         var workers = Executors.newFixedThreadPool(2);
         try {
@@ -168,6 +182,91 @@ class YanoDijkstraIT {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(value = ChainingMode.class, names = {"PIPELINED", "BATCH"})
+    void refusedSecondApprovalPreservesOnlyTheFirstAttempt(ChainingMode mode) throws Exception {
+        var firstPayer = fundedAccount();
+        var secondPayer = fundedAccount();
+        var first = payment(fundedAccount(), firstPayer.enterpriseAddress());
+        var second = payment(fundedAccount(), secondPayer.enterpriseAddress());
+        var artifacts = Map.of("store://first", first.toCbor(), "store://second", second.toCbor());
+        var flow = TxFlow.builder("refused").withChainingMode(mode)
+                .addStep(FlowStep.builder("first").withTxPlan(TxPlan.nestedTransaction(
+                        SignedSubTxRef.of("store://first", first))).build())
+                .addStep(FlowStep.builder("second").needs("first").withTxPlan(TxPlan.nestedTransaction(
+                        SignedSubTxRef.of("store://second", second))).build()).build();
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var engine = FlowEngine.builder(backend).executor(workers).maintenanceExecutor(workers)
+                    .store(new InMemoryFlowExecutionStore())
+                    .nestedTransactions(artifacts::get, (id, batch) -> {
+                        var payer = id.equals("first") ? firstPayer : secondPayer;
+                        batch.feePayer(payer.baseAddress()).withSigner(subSignerFrom(payer))
+                                .maxFee(id.equals("first") ? Amount.ada(1) : Amount.lovelace(BigInteger.ONE));
+                    }).build();
+            var result = engine.executeSync(FlowExecutionRequest.builder(flow).build());
+            assertThat(result.isSuccessful()).isFalse();
+            assertThat(result.steps()).allMatch(step -> step.getOutputUtxos().isEmpty());
+            assertThat(result.attempts()).hasSize(1);
+            var attempt = result.attempts().get(0);
+            assertThat(attempt.stepId()).isEqualTo("first");
+            var payload = BatchSnapshot.recover(attempt.signedPayload(), null).payload();
+            if (mode == ChainingMode.BATCH) {
+                assertThat(attempt.state()).isEqualTo(AttemptState.SIGNED);
+                assertThat(backend.getTransactionService().getTransaction(payload.transactionHash()).code()).isEqualTo(404);
+            } else {
+                assertThat(attempt.state()).isEqualTo(AttemptState.SUBMITTED);
+                assertThat(result.state()).isEqualTo(FlowExecutionState.RECOVERY_REQUIRED);
+                var fee = RawTx.of(payload.cbor()).body(Era.Dijkstra).fee().orElseThrow();
+                assertConfirmedChild(awaitConfirmation(payload.transactionHash(), fee), first);
+            }
+            assertThat(backend.getTransactionService().getTransaction(second.getTxId()).code()).isEqualTo(404);
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ChainingMode.class, names = {"PIPELINED", "BATCH"})
+    void chainAnOrdinaryPaymentThroughANestedStepAndBack(ChainingMode mode) throws Exception {
+        var funder = fundedAccount();
+        var sponsor = new Account(Networks.testnet());
+        var recipient = new Account(Networks.testnet());
+        var child = payment(fundedAccount(), recipient.baseAddress());
+        var funding = new Tx().fromRef("account://funder").payToAddress(sponsor.baseAddress(), Amount.ada(10));
+        var parent = new Tx();
+        parent.addIntention(CollectFromIntent.builder().utxoRefs(List.of(new FlowOutputRef("fund", "fees"))).build());
+        var spend = new Tx().fromRef("account://recipient").payToAddress(recipient.enterpriseAddress(), Amount.ada(4));
+        spend.addIntention(CollectFromIntent.builder().utxoRefs(List.of(new FlowOutputRef("pay", "payment"))).build());
+        var flow = TxFlow.builder("mixed").withChainingMode(mode)
+                .addStep(FlowStep.builder("fund").withTxPlan(TxPlan.from(funding).withSigner("account://funder"))
+                        .bindOutput("fees", FlowOutputSelector.atIndex(0)).build())
+                .addStep(FlowStep.builder("pay").needs("fund").withTxPlan(TxPlan.nestedTransaction(
+                                SignedSubTxRef.of("store://child", child)).addTransaction(parent))
+                        .bindOutput("payment", FlowOutputSelector.child(child.getTxId(), 0)).build())
+                .addStep(FlowStep.builder("spend").needs("pay")
+                        .withTxPlan(TxPlan.from(spend).withSigner("account://recipient")).build()).build();
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var engine = FlowEngine.builder(backend).executor(workers).maintenanceExecutor(workers)
+                    .store(new InMemoryFlowExecutionStore()).signerRegistry(new DefaultSignerRegistry()
+                            .addAccount("account://funder", funder).addAccount("account://recipient", recipient))
+                    .nestedTransactions(ref -> child.toCbor(), (id, batch) -> batch.feePayer(sponsor.baseAddress())
+                            .maxFee(Amount.ada(1)).withSigner(subSignerFrom(sponsor))).build();
+            var result = engine.executeSync(FlowExecutionRequest.builder(flow).build());
+            assertThat(result.isSuccessful()).as("Flow result %s", result.error()).isTrue();
+            assertThat(result.attempts()).hasSize(3).allMatch(a -> a.state() == AttemptState.CONFIRMED);
+            assertThat(result.steps().get(1).getSpentInputs())
+                    .contains(new TransactionInput(result.steps().get(0).getTransactionHash(), 0));
+            assertThat(result.steps().get(2).getSpentInputs()).contains(new TransactionInput(child.getTxId(), 0));
+            var parentTx = value(backend.getTransactionService().getTransaction(result.steps().get(1).getTransactionHash()));
+            assertConfirmedChild(parentTx, child);
+            assertOutput(recipient.enterpriseAddress(), result.steps().get(2).getTransactionHash(), 0, Amount.ada(4));
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
     @Test
     void sponsorTwoIndependentPayments() throws Exception {
         var alice = fundedAccount();
@@ -177,8 +276,8 @@ class YanoDijkstraIT {
         var secondRecipient = new Account(Networks.testnet()).baseAddress();
         long slot = currentSlot();
 
-        var first = payment(alice, firstRecipient, slot + 600);
-        var second = payment(bob, secondRecipient, slot + 600);
+        var first = payment(alice, firstRecipient);
+        var second = payment(bob, secondRecipient);
         var store = Map.of("store://alice", first.toCbor(), "store://bob", second.toCbor());
         var plan = TxPlan.nestedTransaction(SignedSubTxRef.of("store://alice", first),
                         SignedSubTxRef.of("store://bob", second))
@@ -230,13 +329,15 @@ class YanoDijkstraIT {
         var secondSponsor = fundedAccount();
         var recipient = new Account(Networks.testnet()).baseAddress();
         var otherRecipient = new Account(Networks.testnet()).baseAddress();
-        long slot = currentSlot();
-        var first = payment(fundedAccount(), recipient, slot + 600);
-        var other = payment(fundedAccount(), otherRecipient, slot + 600);
+        var first = payment(fundedAccount(), recipient);
+        var other = payment(fundedAccount(), otherRecipient);
         byte[] competing = signBatch(secondSponsor, first, other);
         byte[] winner = signBatch(firstSponsor, first);
         confirmBatch(winner, firstSponsor, first);
 
+        var approval = builder.composeBatch(first, other).feePayer(secondSponsor.baseAddress()).maxFee(Amount.ada(1));
+        assertThatThrownBy(() -> BatchSnapshot.capture(competing).reauthorize(backend, approval))
+                .hasMessageContaining("Spent or missing input");
         var rejected = backend.getTransactionService().submitTransaction(competing);
         assertThat(rejected.code()).as("Stale batch response %s", rejected.getResponse()).isEqualTo(400);
         assertThat(rejected.getResponse()).containsIgnoringCase("BadInputs");
@@ -314,7 +415,6 @@ class YanoDijkstraIT {
         var buyer = fundedAccount();
         var sponsor = fundedAccount();
         String unit = mintTo(seller);
-        long expiry = currentSlot() + 600;
         var inputs = value(backend.getUtxoService().getUtxos(seller.baseAddress(), 10, 1));
         var order = new Tx().collectFrom(inputs).payToAddress(seller.baseAddress(),
                 List.of(Amount.ada(15), Amount.asset(unit, 50)));
@@ -332,6 +432,30 @@ class YanoDijkstraIT {
     }
 
     @Test
+    void threePartyExchangeCanReferenceAnotherChildsExistingSpend() throws Exception {
+        var alice = new Account(Networks.testnet());
+        var bob = fundedAccount();
+        var carol = new Account(Networks.testnet());
+        var sponsor = fundedAccount();
+        var xyz = mintTo(alice);
+        var abc = mintTo(carol);
+        var first = builder.composeSubTx(new Tx().from(alice.baseAddress()))
+                .offer(Amount.asset(xyz, 100)).request(Amount.ada(10)).validTo(expiry)
+                .withSigner(subSignerFrom(alice)).buildAndSign();
+        var bid = TxPlan.subTransaction(new Tx().from(bob.baseAddress()).readFrom(first.getInputs().get(0)))
+                .offer(Amount.ada(10)).request(Amount.asset(abc, 50)).validTo(expiry);
+        var second = builder.composeSubTx(TxPlan.from(bid.toYaml())).withSigner(subSignerFrom(bob)).buildAndSign();
+        var third = builder.composeSubTx(new Tx().from(carol.baseAddress()))
+                .offer(Amount.asset(abc, 50)).request(Amount.asset(xyz, 100)).validTo(expiry)
+                .withSigner(subSignerFrom(carol)).buildAndSign();
+        assertThatThrownBy(() -> signBatch(sponsor, first, second)).hasMessageContaining("settlement");
+        confirmBatch(signBatch(sponsor, first, second, third), sponsor, first, second, third);
+        assertOutput(alice.baseAddress(), first.getTxId(), 0, Amount.ada(15), Amount.asset(xyz, 50));
+        assertOutput(bob.baseAddress(), second.getTxId(), 0, Amount.ada(10), Amount.asset(abc, 50));
+        assertOutput(carol.baseAddress(), third.getTxId(), 0, Amount.ada(5), Amount.asset(xyz, 100), Amount.asset(abc, 100));
+    }
+
+    @Test
     void settleTokenCompensationAndExplicitAdaSubsidy() throws Exception {
         var sender = new Account(Networks.testnet());
         var receiver = new Account(Networks.testnet());
@@ -340,7 +464,7 @@ class YanoDijkstraIT {
         var payment = new Tx().from(sender.baseAddress())
                 .payToAddress(receiver.baseAddress(), List.of(Amount.ada(2), Amount.asset(unit, 30)));
         var child = builder.composeSubTx(payment).offer(Amount.asset(unit, 10)).request(Amount.ada(2))
-                .validTo(currentSlot() + 600).withSigner(subSignerFrom(sender)).buildAndSign();
+                .validTo(expiry).withSigner(subSignerFrom(sender)).buildAndSign();
         var exchange = SubTxDelta.ZERO.offer(Amount.ada(2)).request(Amount.asset(unit, 10));
         var plan = TxPlan.nestedTransaction(SignedSubTxRef.of("store://sale", child)).settle(exchange);
         var batch = builder.composeBatch(TxPlan.from(plan.toYaml()), ref -> child.toCbor())
@@ -385,14 +509,14 @@ class YanoDijkstraIT {
         var mint = new Tx().mintAsset(script, new Asset("Parent", BigInteger.ONE), ConstrPlutusData.of(0));
         long slot = currentSlot();
         var unbalanced = builder.composeSubTx(new Tx().from(sender.baseAddress())).request(Amount.ada(2))
-                .validTo(slot + 600).withSigner(subSignerFrom(sender)).buildAndSign();
+                .validTo(expiry).withSigner(subSignerFrom(sender)).buildAndSign();
         var exchange = SubTxDelta.ZERO.offer(Amount.ada(2));
         var invalid = builder.composeBatch(unbalanced).settle(exchange).parent(mint, 100_000, 10_000_000)
                 .currentSlot(slot).feePayer(sponsor.baseAddress()).maxFee(Amount.ada(1))
                 .maxCollateral(Amount.ada(3)).withEvaluator(this::evaluate).withSigner(subSignerFrom(sponsor));
         assertThatThrownBy(invalid::buildAndSign).hasMessageContaining("balance independently");
 
-        var child = payment(sender, recipient.baseAddress(), slot + 600);
+        var child = payment(sender, recipient.baseAddress());
         var plan = TxPlan.nestedTransaction(SignedSubTxRef.of("store://payment", child))
                 .addTransaction(mint).scriptBudget(100_000, 10_000_000);
         var batch = builder.composeBatch(TxPlan.from(plan.toYaml()), ref -> child.toCbor())
@@ -418,7 +542,7 @@ class YanoDijkstraIT {
         var mint = new Tx().mintAsset(script, new Asset("Claim", BigInteger.ONE), ConstrPlutusData.of(0));
         long slot = currentSlot();
         var child = builder.composeSubTx(new Tx().from(sender.baseAddress())).request(asset)
-                .validTo(slot + 600).withSigner(subSignerFrom(sender)).buildAndSign();
+                .validTo(expiry).withSigner(subSignerFrom(sender)).buildAndSign();
         var batch = builder.composeBatch(child).parent(mint, 100_000, 10_000_000)
                 .currentSlot(slot).feePayer(sponsor.baseAddress()).maxFee(Amount.ada(1))
                 .maxCollateral(Amount.ada(3)).withEvaluator(this::evaluate).withSigner(subSignerFrom(sponsor));
@@ -426,6 +550,92 @@ class YanoDijkstraIT {
         var parent = submitAndConfirm(batch.settle(SubTxDelta.ZERO.offer(asset)).buildAndSign());
         assertConfirmedChild(parent, child);
         assertOutput(sender.baseAddress(), child.getTxId(), 0, Amount.ada(20), asset);
+    }
+
+    @ParameterizedTest
+    @EnumSource(ChainingMode.class)
+    void portableFlowSpendsTwoParentEscrowsAlongsideAChildMint(ChainingMode mode) throws Exception {
+        var sponsor = fundedAccount();
+        fund(sponsor, 3);
+        var owner = fundedAccount();
+        var script = PlutusV4Script.builder().cborHex("46450102002499").build();
+        var escrow = AddressProvider.getEntAddress(script, Networks.testnet()).toBech32();
+        var lock = new Tx().from(owner.baseAddress())
+                .payToContract(escrow, Amount.ada(6), ConstrPlutusData.of(0))
+                .payToContract(escrow, Amount.ada(7), ConstrPlutusData.of(1));
+        var locked = submitAndConfirm(builder.compose(lock).mergeOutputs(false).withSerializationEra(Era.Dijkstra)
+                .withSigner(signerFrom(owner)).buildAndSign().serialize());
+        var first = value(backend.getUtxoService().getTxOutput(locked.getHash(), 0));
+        var second = value(backend.getUtxoService().getTxOutput(locked.getHash(), 1));
+        var tx = new Tx().collectFrom(second, ConstrPlutusData.of(1)).collectFrom(first, ConstrPlutusData.of(0))
+                .attachSpendingValidator(script).payToAddress(owner.enterpriseAddress(), Amount.ada(13));
+        var mint = mintChild(fundedAccount(), script, 10_000_000);
+        var plan = TxPlan.nestedTransaction(SignedSubTxRef.of("store://mint", mint))
+                .addTransaction(tx).scriptBudget(100_000, 10_000_000);
+        var flow = TxFlow.builder("claims").withChainingMode(mode)
+                .addStep(FlowStep.builder("claim").withTxPlan(plan).build()).build();
+        var codec = TxFlowCodec.standard();
+        var yaml = codec.write(flow, FlowWriteOptions.of(FlowFormat.YAML, FlowSchemaVersion.V1));
+        var restored = codec.parse(yaml, FlowParseOptions.serverDefaults()).requireFlow();
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var engine = FlowEngine.builder(backend).executor(workers).maintenanceExecutor(workers)
+                    .store(new InMemoryFlowExecutionStore())
+                    .nestedTransactions(ref -> mint.toCbor(), (id, batch) -> batch.parent(tx, 100_000, 10_000_000)
+                            .maxFee(Amount.ada(1)).maxCollateral(Amount.ada(3)).feePayer(sponsor.baseAddress())
+                            .withEvaluator(this::evaluate).withSigner(subSignerFrom(sponsor))).build();
+            var result = engine.executeSync(FlowExecutionRequest.builder(restored).build());
+            assertThat(result.isSuccessful()).as("Flow result %s", result.error()).isTrue();
+            var attempt = result.attempts().get(0);
+            assertThat(attempt.spentInputs()).hasSize(4);
+            var snapshot = BatchSnapshot.recover(attempt.signedPayload(), null);
+            assertThat(snapshot.observe(backend)).isEqualTo(BatchSnapshot.Outcome.CONFIRMED);
+            var hash = snapshot.payload().transactionHash();
+            assertConfirmedChild(value(backend.getTransactionService().getTransaction(hash)), mint);
+            assertOutput(owner.enterpriseAddress(), hash, 0, Amount.ada(13));
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void parentSpendsMintsAndGuardsWithOneValidator() throws Exception {
+        var sponsor = fundedAccount();
+        fund(sponsor, 3);
+        var owner = fundedAccount();
+        var sender = fundedAccount();
+        var script = PlutusV4Script.builder().cborHex("46450102002499").build();
+        var escrow = AddressProvider.getEntAddress(script, Networks.testnet()).toBech32();
+        var setup = new Tx().from(owner.baseAddress()).payToContract(escrow, Amount.ada(12), ConstrPlutusData.of(0));
+        var locked = submitAndConfirm(builder.compose(setup).withSerializationEra(Era.Dijkstra)
+                .withSigner(signerFrom(owner)).buildAndSign().serialize());
+        var input = value(backend.getUtxoService().getTxOutput(locked.getHash(), 0));
+        var tx = new Tx().collectFrom(input, ConstrPlutusData.of(0)).attachSpendingValidator(script)
+                .mintAsset(script, new Asset("Parent", BigInteger.ONE), ConstrPlutusData.of(0));
+        var child = builder.composeSubTx(new Tx().from(sender.baseAddress()).payToAddress(owner.baseAddress(), Amount.ada(2)))
+                .requireTopLevelScript(script.getPolicyId(), ConstrPlutusData.of(0))
+                .withSigner(subSignerFrom(sender)).buildAndSign();
+        var plan = TxPlan.nestedTransaction(SignedSubTxRef.of("store://guarded", child))
+                .addTransaction(tx).scriptBudget(100_000, 10_000_000);
+        var batch = builder.composeBatch(TxPlan.from(plan.toYaml()), ref -> child.toCbor())
+                .currentSlot(currentSlot()).feePayer(sponsor.baseAddress()).maxFee(Amount.ada(1))
+                .approveScriptGuard(script, ConstrPlutusData.of(0), 100_000, 10_000_000)
+                .maxCollateral(Amount.ada(3)).withEvaluator(this::evaluate).withSigner(subSignerFrom(sponsor));
+        assertThatThrownBy(batch::buildAndSign).hasMessageContaining("local approval");
+        var signed = batch.parent(tx, 100_000, 10_000_000).buildAndSign();
+        var direct = builder.composeBatch(child).currentSlot(currentSlot()).feePayer(sponsor.baseAddress())
+                .maxFee(Amount.ada(1)).approveScriptGuard(script, ConstrPlutusData.of(0), 100_000, 10_000_000)
+                .maxCollateral(Amount.ada(3)).withEvaluator(this::evaluate).withSigner(subSignerFrom(sponsor))
+                .parent(tx, 100_000, 10_000_000).buildAndSign();
+        assertThat(signed).isEqualTo(direct);
+        assertThat(RawTx.of(signed).witnessSet(Era.Dijkstra).plutusV4Scripts().orElseThrow()).hasSize(1);
+        assertThat(evaluate(signed)).extracting(BatchEvaluator.Usage::tag)
+                .containsExactlyInAnyOrder(RedeemerTag.Mint, RedeemerTag.Spend, RedeemerTag.Guarding);
+        var confirmed = submitAndConfirm(signed);
+        assertConfirmedChild(confirmed, child);
+        var change = value(backend.getUtxoService().getTxOutput(confirmed.getHash(), 0));
+        assertThat(change.getAmount()).contains(Amount.asset(script.getPolicyId(), "Parent", 1),
+                Amount.lovelace(Amount.ada(32).getQuantity().subtract(new BigInteger(confirmed.getFees()))));
     }
 
     @Test
@@ -458,7 +668,7 @@ class YanoDijkstraIT {
     }
 
     @Test
-    void evaluateV4ScriptFromExistingReferenceInput() throws Exception {
+    void spendWithV4ScriptFromExistingReferenceInput() throws Exception {
         spendWithReferenceScript(false);
     }
 
@@ -496,18 +706,15 @@ class YanoDijkstraIT {
         var bytes = builder.composeBatch(signed).currentSlot(currentSlot()).feePayer(sponsor.baseAddress())
                 .maxFee(Amount.ada(1)).maxRefScriptSizePerTx(MAX_REF_SCRIPT_SIZE).maxCollateral(Amount.ada(3))
                 .withEvaluator(this::evaluate).withSigner(subSignerFrom(sponsor)).buildAndSign();
-        // pre23 block selection uses Conway decoding when measuring existing V4 reference scripts.
-        // Exercise full evaluation and sizing until the devnet can include this case.
-        if (!publish) {
-            assertThat(evaluate(bytes)).singleElement().satisfies(usage -> {
-                assertThat(usage.childIndex()).isZero();
-                assertThat(usage.tag()).isEqualTo(RedeemerTag.Spend);
-            });
-            return;
-        }
+        assertThat(evaluate(bytes)).singleElement().satisfies(usage -> {
+            assertThat(usage.childIndex()).isZero();
+            assertThat(usage.tag()).isEqualTo(RedeemerTag.Spend);
+        });
         var confirmed = submitAndConfirm(bytes);
         assertConfirmedChild(confirmed, signed);
         assertOutput(issuer.baseAddress(), signed.getTxId(), 0, Amount.ada(32));
+        if (!publish)
+            assertOutput(owner.enterpriseAddress(), published.getTxId(), 0, Amount.ada(4));
     }
 
     @Test
@@ -572,12 +779,160 @@ class YanoDijkstraIT {
     }
 
     @Test
+    void recoverAfterSubmittingProcessExitsWithoutRecordingTheResponse(@TempDir Path dir) throws Exception {
+        var sponsor = fundedAccount();
+        var child = payment(fundedAccount(), new Account(Networks.testnet()).baseAddress());
+        var signed = signBatch(sponsor, child);
+        var payload = BatchSnapshot.capture(signed).payload();
+        var file = Files.write(dir.resolve("batch.cbor"), signed);
+        var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("yano.it.classpath", System.getProperty("java.class.path")),
+                SubmitOnce.class.getName(), file.toString(), payload.sha256(), payload.transactionHash(),
+                sponsor.baseAddress(), child.getTxId()).inheritIO().start();
+        try {
+            assertThat(process.waitFor(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(process.exitValue()).isEqualTo(17);
+        } finally {
+            if (process.isAlive())
+                process.destroyForcibly();
+        }
+        var external = new SignedPayload.ExternalCbor(file.toString(), payload.sha256(), payload.transactionHash());
+        var stored = Files.readAllBytes(file);
+        var recovered = BatchSnapshot.recover(external, ignored -> stored);
+        var parent = awaitConfirmation(payload.transactionHash(), RawTx.of(signed).body(Era.Dijkstra).fee().orElseThrow());
+        assertConfirmedChild(parent, child);
+        assertThat(recovered.observe(backend)).isEqualTo(BatchSnapshot.Outcome.CONFIRMED);
+        assertThatThrownBy(() -> recovered.reauthorize(backend, builder.composeBatch(child)
+                .feePayer(sponsor.baseAddress()).maxFee(Amount.ada(1)))).hasMessageContaining("included");
+    }
+
+    // This JVM has the journal and local approvals but no signing keys. Exit between network I/O and recording success.
+    public static class SubmitOnce {
+        public static void main(String[] args) throws Exception {
+            var test = new YanoDijkstraIT();
+            var external = new SignedPayload.ExternalCbor(args[0], args[1], args[2]);
+            byte[] bytes = Files.readAllBytes(Path.of(args[0]));
+            var recovered = BatchSnapshot.recover(external, ignored -> bytes);
+            assertThat(recovered.children()).singleElement().extracting(SignedSubTx::getTxId).isEqualTo(args[4]);
+            var approval = test.builder.composeBatch(recovered.children().get(0)).feePayer(args[3]).maxFee(Amount.ada(1));
+            byte[] replay = recovered.reauthorize(test.backend, approval);
+            assertThat(replay).isEqualTo(bytes);
+            assertThat(value(test.backend.getTransactionService().submitTransaction(replay))).isEqualTo(args[2]);
+            Runtime.getRuntime().halt(17);
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "YANO_DIJKSTRA_DISPOSABLE", matches = "true")
+    void rollbackRemovesBothIdsAndAllowsExplicitIdenticalReplay() throws Exception {
+        var sponsor = fundedAccount();
+        var nextSponsor = fundedAccount();
+        var recipient = new Account(Networks.testnet());
+        var child = payment(fundedAccount(), recipient.baseAddress());
+        byte[] signed = signBatch(sponsor, child);
+        var snapshot = BatchSnapshot.capture(signed);
+        var parent = confirmBatch(signed, sponsor, child);
+
+        var payment = new Tx().from(recipient.baseAddress()).payToAddress(recipient.enterpriseAddress(), Amount.ada(7));
+        payment.addIntention(CollectFromIntent.builder().utxoRefs(List.of(new FlowOutputRef("first", "funds"))).build());
+        var next = TxPlan.subTransaction(payment).validTo(expiry);
+        var bindings = Map.of("funds", new TransactionInput(child.getTxId(), 0));
+        var resolved = snapshot.materialize("first", bindings, next, backend);
+        var dependent = builder.composeSubTx(resolved).withSigner(subSignerFrom(recipient)).buildAndSign();
+        assertThat(dependent.getInputs()).containsExactly(bindings.get("funds"));
+        var second = BatchSnapshot.capture(signBatch(nextSponsor, dependent));
+        confirmBatch(second.payload().cbor(), nextSponsor, dependent);
+
+        var request = HttpRequest.newBuilder(URI.create(url + "devnet/rollback"))
+                .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"slot\":" + (parent.getSlot() - 1) + "}")).build();
+        var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("Rollback response %s", response.body()).isEqualTo(200);
+        assertThat(snapshot.observe(backend)).isEqualTo(BatchSnapshot.Outcome.UNOBSERVED);
+        assertThat(backend.getTransactionService().getTransaction(child.getTxId()).code()).isEqualTo(404);
+        assertThatThrownBy(() -> snapshot.consumedInputs(backend)).isInstanceOf(FlowExecutionException.class);
+        assertThatThrownBy(() -> snapshot.materialize("first", bindings, next, backend))
+                .isInstanceOf(FlowExecutionException.class);
+        assertThat(second.observe(backend)).isEqualTo(BatchSnapshot.Outcome.UNOBSERVED);
+        assertThat(backend.getTransactionService().getTransaction(dependent.getTxId()).code()).isEqualTo(404);
+        var secondApproval = builder.composeBatch(dependent).feePayer(nextSponsor.baseAddress()).maxFee(Amount.ada(1));
+        assertThatThrownBy(() -> second.reauthorize(backend, secondApproval)).isInstanceOf(TxBuildException.class);
+        var approval = builder.composeBatch(child).feePayer(sponsor.baseAddress()).maxFee(Amount.ada(1));
+        var replay = snapshot.reauthorize(backend, approval);
+        assertThat(replay).isEqualTo(signed);
+        var restored = confirmBatch(replay, sponsor, child);
+        assertThat(restored.getHash()).isEqualTo(parent.getHash());
+        assertThat(restored.getBlock()).isNotEqualTo(parent.getBlock());
+        var secondReplay = second.reauthorize(backend, secondApproval);
+        assertThat(secondReplay).isEqualTo(second.payload().cbor());
+        confirmBatch(secondReplay, nextSponsor, dependent);
+        assertOutput(recipient.enterpriseAddress(), dependent.getTxId(), 0, Amount.ada(7));
+    }
+
+    @Test
+    void burnFromAnEarlierV4MintUsingASignedChild() throws Exception {
+        var issuer = fundedAccount();
+        var sponsor = fundedAccount();
+        fund(sponsor, 3);
+        var script = PlutusV4Script.builder().cborHex("46450102002499").build();
+        var mint = mintChild(issuer, script, 10_000_000);
+        assertConfirmedChild(submitAndConfirm(signScriptBatch(sponsor, mint).payload().cbor()), mint);
+        var burn = new Tx().from(issuer.baseAddress())
+                .mintAsset(script, new Asset("Test", BigInteger.ONE.negate()), ConstrPlutusData.of(0));
+        var plan = TxPlan.subTransaction(burn).scriptBudget(100_000, 10_000_000);
+        var child = builder.composeSubTx(TxPlan.from(plan.toYaml())).withSigner(subSignerFrom(issuer)).buildAndSign();
+        var parent = submitAndConfirm(signScriptBatch(sponsor, child).payload().cbor());
+        assertConfirmedChild(parent, child);
+        assertOutput(issuer.baseAddress(), child.getTxId(), 0, Amount.ada(20));
+    }
+
+    @Test
+    void rejectAFailingTopLevelGuardBeforeSigning() throws Exception {
+        var sponsor = fundedAccount();
+        fund(sponsor, 3);
+        var sender = fundedAccount();
+        var script = PlutusV4Script.builder().cborHex("454401020061").build(); // (program 1.2.0 (error))
+        var tx = new Tx().from(sender.baseAddress()).payToAddress(sponsor.baseAddress(), Amount.ada(3));
+        var child = builder.composeSubTx(tx).requireTopLevelScript(script.getPolicyId(), ConstrPlutusData.of(0))
+                .withSigner(subSignerFrom(sender)).buildAndSign();
+        var batch = builder.composeBatch(child).feePayer(sponsor.baseAddress()).currentSlot(currentSlot())
+                .approveScriptGuard(script, ConstrPlutusData.of(0), 100_000, 10_000_000)
+                .maxFee(Amount.ada(1)).maxCollateral(Amount.ada(3)).withEvaluator(this::evaluate)
+                .withSigner(bytes -> { throw new AssertionError("Failing guard reached the signer"); });
+        assertThatThrownBy(batch::buildAndSign).isInstanceOf(TxBuildException.class).hasMessageContaining("EvaluationFailure");
+        assertThat(backend.getTransactionService().getTransaction(child.getTxId()).code()).isEqualTo(404);
+    }
+
+    @Test
+    void phaseTwoRejectionLeavesCollateralAndChildInputsLive() throws Exception {
+        var issuer = fundedAccount();
+        var sponsor = fundedAccount();
+        fund(sponsor, 3);
+        var script = PlutusV4Script.builder().cborHex("46450102002499").build();
+        var shortBudget = mintChild(issuer, script, 1);
+        var candidate = builder.composeBatch(shortBudget).feePayer(sponsor.baseAddress()).currentSlot(currentSlot())
+                .maxFee(Amount.ada(1)).maxCollateral(Amount.ada(3)).withSigner(subSignerFrom(sponsor));
+        assertThatThrownBy(() -> candidate.withEvaluator(this::evaluate).buildAndSign()).hasMessageContaining("over-budget");
+        // Deliberately under-report consumption in this negative fixture to exercise the node's own validation.
+        byte[] invalid = candidate.withEvaluator(bytes ->
+                List.of(new BatchEvaluator.Usage(0, RedeemerTag.Mint, 0, 1, 1))).buildAndSign();
+        var result = backend.getTransactionService().submitTransaction(invalid);
+        assertThat(result.code()).as("Admission %s", result.getResponse()).isEqualTo(400);
+        assertThat(result.getResponse()).containsIgnoringCase("ValidationTagMismatch");
+        assertThat(BatchSnapshot.capture(invalid).observe(backend)).isEqualTo(BatchSnapshot.Outcome.UNOBSERVED);
+        assertThat(value(backend.getUtxoService().getUtxos(sponsor.baseAddress(), 10, 1))).hasSize(2);
+        var repaired = mintChild(issuer, script, 10_000_000);
+        var parent = submitAndConfirm(signScriptBatch(sponsor, repaired).payload().cbor());
+        assertConfirmedChild(parent, repaired);
+    }
+
+    @Test
     void recoverReorderedBatchAndReplaceOnlyTheChildWithANewBudget() throws Exception {
         var issuer = fundedAccount();
         var sponsor = fundedAccount();
         fund(sponsor, 3);
         var script = PlutusV4Script.builder().cborHex("46450102002499").build();
-        var payment = payment(fundedAccount(), issuer.baseAddress(), currentSlot() + 600);
+        var payment = payment(fundedAccount(), issuer.baseAddress());
         var mint = mintChild(issuer, script, 10_000_000);
         var original = signScriptBatch(sponsor, payment, mint);
         var reordered = signScriptBatch(sponsor, mint, payment);
@@ -628,7 +983,7 @@ class YanoDijkstraIT {
                 .payToAddress(claimant.baseAddress(), Amount.ada(32));
         var plan = TxPlan.subTransaction(claim).scriptBudget(100_000, 10_000_000);
         var signed = builder.composeSubTx(TxPlan.from(plan.toYaml())).withSigner(subSignerFrom(claimant)).buildAndSign();
-        var payment = payment(fundedAccount(), new Account(Networks.testnet()).baseAddress(), currentSlot() + 600);
+        var payment = payment(fundedAccount(), new Account(Networks.testnet()).baseAddress());
         byte[] bytes = builder.composeBatch(payment, signed).feePayer(sponsor.baseAddress())
                 .currentSlot(currentSlot()).maxFee(Amount.ada(1)).maxCollateral(Amount.ada(3))
                 .withEvaluator(this::evaluate).withSigner(subSignerFrom(sponsor)).buildAndSign();
@@ -655,7 +1010,8 @@ class YanoDijkstraIT {
         try {
             var response = client.send(request, HttpResponse.BodyHandlers.ofString());
             var result = new ObjectMapper().readTree(response.body()).path("result").path("EvaluationResult");
-            assertThat(result.isObject()).as("Yano evaluation %s", response.body()).isTrue();
+            if (response.statusCode() != 200 || !result.isObject())
+                throw new TxBuildException("Yano evaluation failed: " + response.body());
             var usages = new ArrayList<BatchEvaluator.Usage>();
             result.fields().forEachRemaining(entry -> {
                 String[] fields = entry.getKey().split(":");
@@ -700,7 +1056,7 @@ class YanoDijkstraIT {
                 .maxFee(Amount.ada(1)).withSigner(subSignerFrom(payer)).buildAndSign();
     }
 
-    private SignedSubTx payment(Account sender, String recipient, long expiry) {
+    private SignedSubTx payment(Account sender, String recipient) {
         var tx = new Tx().from(sender.baseAddress()).payToAddress(recipient, Amount.ada(7));
         var plan = TxPlan.subTransaction(tx).validTo(expiry);
         return builder.composeSubTx(TxPlan.from(plan.toYaml())).withSigner(subSignerFrom(sender)).buildAndSign();
@@ -743,6 +1099,11 @@ class YanoDijkstraIT {
         var fee = raw.body(Era.Dijkstra).fee().orElseThrow();
         var service = backend.getTransactionService();
         assertThat(value(service.submitTransaction(signed))).isEqualTo(hash);
+        return awaitConfirmation(hash, fee);
+    }
+
+    private TransactionContent awaitConfirmation(String hash, BigInteger fee) throws Exception {
+        var service = backend.getTransactionService();
         long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
         while (System.nanoTime() < deadline) {
             var result = service.getTransaction(hash);

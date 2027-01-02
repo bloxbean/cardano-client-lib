@@ -10,6 +10,7 @@ import com.bloxbean.cardano.client.api.model.Amount;
 import com.bloxbean.cardano.client.api.model.Utxo;
 import com.bloxbean.cardano.client.api.util.AssetUtil;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
+import com.bloxbean.cardano.client.exception.CborDeserializationException;
 import com.bloxbean.cardano.client.exception.CborSerializationException;
 import com.bloxbean.cardano.client.function.TxBuilderContext;
 import com.bloxbean.cardano.client.function.exception.TxBuildException;
@@ -296,15 +297,9 @@ public final class SubTxContext {
                 purposes++;
             } else if (budget != null && intent.getClass() == ScriptCollectFromIntent.class) {
                 var spend = (ScriptCollectFromIntent) intent;
-                var refs = spend.getUtxoRefs();
-                if (refs == null || refs.size() != 1 || spend.getUtxoFilter() != null || spend.getLazyUtxoStrategy() != null
-                        || spend.getDatum() != null || spend.getDatumHex() != null
-                        || spend.getDatumStructured() != null || spend.getRedeemerData() == null)
-                    throw new TxBuildException("V4 spends require a fixed input, inline datum and redeemer");
-                var ref = refs.get(0);
-                fixed.add(new TransactionInput(ref.getTxHash(), ref.asIntOutputIndex()));
-                payment.addIntention(ScriptCollectFromIntent.builder().utxoRefs(refs)
-                        .redeemerData(spend.getRedeemerData()).build());
+                fixed.add(fixedSpend(spend));
+                payment.addIntention(ScriptCollectFromIntent.builder().utxoRefs(spend.getUtxoRefs())
+                        .redeemerData(spendRedeemer(spend)).build());
                 purposes++;
             } else if (budget != null && intent.getClass() == ScriptValidatorAttachmentIntent.class) {
                 var attachment = (ScriptValidatorAttachmentIntent) intent;
@@ -320,6 +315,28 @@ public final class SubTxContext {
         if (!hasPayment && target.equals(SubTxDelta.ZERO) && budget == null)
             throw new TxBuildException("A payment sub-transaction requires at least one payment");
         return payment;
+    }
+
+    static PlutusData spendRedeemer(ScriptCollectFromIntent spend) {
+        if (spend.getRedeemerData() != null)
+            return spend.getRedeemerData();
+        if (spend.getRedeemerHex() == null)
+            throw new TxBuildException("Expected a resolved spending redeemer");
+        try {
+            return PlutusData.deserialize(HexUtil.decodeHexString(spend.getRedeemerHex()));
+        } catch (CborDeserializationException e) {
+            throw new TxBuildException("Invalid spending redeemer", e);
+        }
+    }
+
+    static TransactionInput fixedSpend(ScriptCollectFromIntent spend) {
+        var refs = spend.getUtxoRefs();
+        if (refs == null || refs.size() != 1 || spend.getUtxoFilter() != null || spend.getLazyUtxoStrategy() != null
+                || spend.getDatum() != null || spend.getDatumHex() != null || spend.getDatumStructured() != null
+                || !spend.hasRedeemer())
+            throw new TxBuildException("V4 spends require a fixed input, inline datum and redeemer");
+        var ref = refs.get(0);
+        return new TransactionInput(ref.getTxHash(), ref.asIntOutputIndex());
     }
 
     static void validateOutput(PaymentIntent output) {

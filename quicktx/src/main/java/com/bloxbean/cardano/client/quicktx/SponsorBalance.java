@@ -1,5 +1,6 @@
 package com.bloxbean.cardano.client.quicktx;
 
+import com.bloxbean.cardano.client.address.Address;
 import com.bloxbean.cardano.client.address.Credential;
 import com.bloxbean.cardano.client.api.MinAdaCalculator;
 import com.bloxbean.cardano.client.api.ScriptSupplier;
@@ -24,10 +25,12 @@ import com.bloxbean.cardano.client.transaction.spec.TransactionInput;
 import com.bloxbean.cardano.client.transaction.spec.TransactionOutput;
 import com.bloxbean.cardano.client.transaction.spec.Value;
 import com.bloxbean.cardano.client.transaction.util.TransactionBytes;
+import com.bloxbean.cardano.client.util.HexUtil;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 
@@ -47,6 +50,8 @@ final class SponsorBalance {
     private BigInteger executionFee = BigInteger.ZERO;
     private BigInteger collateral;
     private List<TransactionOutput> payments;
+    private final List<Redeemer> fixedRedeemers = new ArrayList<>();
+    private List<ParentTerms.Spend> spends;
 
     SponsorBalance(BatchUtxos available, ProtocolParams params, ScriptSupplier scripts, String payer,
                    BigInteger limit, List<SignedSubTx> children) {
@@ -59,34 +64,50 @@ final class SponsorBalance {
         context = TxBuilderContext.init(available, params).mergeOutputs(false).withSerializationEra(Era.Dijkstra);
     }
 
-    void attachGuard(BatchBalance report, BatchScripts.Guard guard) {
+    private void attachScripts(BatchBalance report, BatchScripts.Guard guard, ParentTerms terms) {
         var credentials = new ArrayList<Credential>();
+        var validators = new LinkedHashMap<String, PlutusV4Script>();
         if (report.requiredTopLevelKey() != null)
             credentials.add(Credential.fromKey(report.requiredTopLevelKey()));
         if (guard != null) {
             var units = new ExUnits(BigInteger.valueOf(guard.memory()), BigInteger.valueOf(guard.steps()));
-            var redeemer = new Redeemer(RedeemerTag.Guarding, BigInteger.valueOf(credentials.size()), guard.redeemer(), units);
+            fixedRedeemers.add(new Redeemer(RedeemerTag.Guarding, BigInteger.valueOf(credentials.size()), guard.redeemer(), units));
             credentials.add(Credential.fromScript(report.requiredTopLevelScript()));
-            parent.getWitnessSet().setPlutusV4Scripts(List.of(guard.script()));
-            parent.getWitnessSet().setRedeemers(List.of(redeemer));
-            context.withCostMdls(BatchScripts.models(params));
-            ScriptDataHashCalculator.calculateScriptDataHash(context, parent);
+            validators.put(report.requiredTopLevelScript(), guard.script());
         }
         if (!credentials.isEmpty())
             parent.getBody().setGuards(credentials);
+
+        var mint = terms.mint();
+        if (mint != null) {
+            parent.getBody().setMint(mint.value().getMultiAssets());
+            var units = new ExUnits(BigInteger.valueOf(mint.memory()), BigInteger.valueOf(mint.steps()));
+            fixedRedeemers.add(new Redeemer(RedeemerTag.Mint, BigInteger.ZERO, ParentTerms.redeemer(mint.redeemerHex()), units));
+            var script = mint.script();
+            if (script instanceof PlutusV3Script v3)
+                parent.getWitnessSet().setPlutusV3Scripts(List.of(v3));
+            else
+                validators.put(mint.policy(), (PlutusV4Script) script);
+        }
+        spends = terms.spends();
+        for (var spend : spends)
+            validators.put(spend.hash(), spend.script());
+        if (!validators.isEmpty())
+            parent.getWitnessSet().setPlutusV4Scripts(List.copyOf(validators.values()));
+        if (!fixedRedeemers.isEmpty() || !spends.isEmpty())
+            context.withCostMdls(BatchScripts.models(params, mint));
     }
 
-    void attachMint(ParentTerms.Mint mint) {
-        parent.getBody().setMint(mint.value().getMultiAssets());
-        var units = new ExUnits(BigInteger.valueOf(mint.memory()), BigInteger.valueOf(mint.steps()));
-        var redeemer = new Redeemer(RedeemerTag.Mint, BigInteger.ZERO, mint.redeemer(), units);
-        var script = mint.script();
-        if (script instanceof PlutusV3Script v3)
-            parent.getWitnessSet().setPlutusV3Scripts(List.of(v3));
-        else
-            parent.getWitnessSet().setPlutusV4Scripts(List.of((PlutusV4Script) script));
-        parent.getWitnessSet().setRedeemers(List.of(redeemer));
-        context.withCostMdls(BatchScripts.models(params, mint));
+    private void updateRedeemers() {
+        if (fixedRedeemers.isEmpty() && spends.isEmpty())
+            return;
+        var redeemers = new ArrayList<>(fixedRedeemers);
+        var inputs = parent.getBody().getInputs().stream().sorted(BatchScripts.INPUT_ORDER).toList();
+        for (var spend : spends) {
+            redeemers.add(new Redeemer(RedeemerTag.Spend, BigInteger.valueOf(inputs.indexOf(spend.input())),
+                    ParentTerms.redeemer(spend.redeemerHex()), spend.units()));
+        }
+        parent.getWitnessSet().setRedeemers(redeemers);
         ScriptDataHashCalculator.calculateScriptDataHash(context, parent);
     }
 
@@ -129,7 +150,8 @@ final class SponsorBalance {
     }
 
     TransactionBytes balance(BatchBalance report, ParentTerms terms, Set<Utxo> reserved,
-                             long childScripts, Long scriptLimit) {
+                             long childScripts, Long scriptLimit, BatchScripts.Guard guard) {
+        attachScripts(report, guard, terms);
         parent.getBody().setValidityStartInterval(report.validFrom());
         if (report.validTo() != null)
             parent.getBody().setTtl(report.validTo());
@@ -141,8 +163,17 @@ final class SponsorBalance {
             funds = funds.add(terms.mint().value());
         for (var output : payments)
             funds = funds.subtract(output.getValue());
+        for (var spend : spends) {
+            var utxo = available.resolve(spend.input());
+            var address = new Address(utxo.getAddress());
+            if (utxo.getInlineDatum() == null || !address.isScriptHashInPaymentPart()
+                    || address.getNetwork().getNetworkId() != new Address(payer).getNetwork().getNetworkId()
+                    || !spend.hash().equals(HexUtil.encodeHexString(address.getPaymentCredentialHash().orElseThrow())))
+                throw new TxBuildException("Expected parent validator and inline datum for " + spend.input());
+            addInput(utxo, reserved, false);
+        }
         for (var input : fixed)
-            addInput(available.resolve(input), reserved);
+            addInput(available.resolve(input), reserved, true);
 
         var minAda = new MinAdaCalculator(params);
         BigInteger fee = BigInteger.valueOf(params.getMinFeeB());
@@ -152,7 +183,7 @@ final class SponsorBalance {
             if (fee.compareTo(limit) > 0)
                 throw new TxBuildException("Batch fee exceeds maxFee");
             BigInteger coin = funds.getCoin();
-            boolean needsInput = parent.getBody().getInputs().isEmpty();
+            boolean needsInput = parent.getBody().getInputs().size() == spends.size();
             if (!needsInput && coin.signum() > 0 && SubTxDelta.fromValue(funds).quantities().size() == 1 && coin.compareTo(limit) <= 0) {
                 var exact = encode(coin, null);
                 if (coin.equals(minimumFee(exact)))
@@ -178,7 +209,7 @@ final class SponsorBalance {
                 if (selected.isEmpty())
                     throw new TxBuildException("No sponsor input available");
                 for (var utxo : selected)
-                    addInput(utxo, reserved);
+                    addInput(utxo, reserved, true);
                 continue;
             }
             var candidate = encode(fee, output);
@@ -190,8 +221,8 @@ final class SponsorBalance {
         throw new TxBuildException("Sponsor fee and change did not converge");
     }
 
-    private void addInput(Utxo utxo, Set<Utxo> reserved) {
-        if (!payer.equals(utxo.getAddress()) || children.stream().anyMatch(c -> c.getTxId().equals(utxo.getTxHash())))
+    private void addInput(Utxo utxo, Set<Utxo> reserved, boolean payerInput) {
+        if ((payerInput && !payer.equals(utxo.getAddress())) || children.stream().anyMatch(c -> c.getTxId().equals(utxo.getTxHash())))
             throw new TxBuildException("Invalid sponsor input " + BatchUtxos.input(utxo));
         if (!reserved.add(utxo))
             throw new TxBuildException("Conflicting sponsor input " + BatchUtxos.input(utxo));
@@ -205,6 +236,7 @@ final class SponsorBalance {
         if (collateral != null && new BigDecimal(collateral).movePointRight(2)
                 .compareTo(params.getCollateralPercent().multiply(new BigDecimal(fee))) < 0)
             throw new TxBuildException("Insufficient collateral for final fee");
+        updateRedeemers();
         parent.getBody().setFee(fee);
         var outputs = new ArrayList<>(payments);
         if (change != null)

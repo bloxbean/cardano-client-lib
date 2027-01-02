@@ -11,7 +11,9 @@ import com.bloxbean.cardano.client.api.model.Result;
 import com.bloxbean.cardano.client.api.model.TransactionInfo;
 import com.bloxbean.cardano.client.api.model.Utxo;
 import com.bloxbean.cardano.client.backend.api.BackendService;
+import com.bloxbean.cardano.client.backend.api.BlockService;
 import com.bloxbean.cardano.client.backend.api.TransactionService;
+import com.bloxbean.cardano.client.backend.model.Block;
 import com.bloxbean.cardano.client.backend.model.TransactionContent;
 import com.bloxbean.cardano.client.common.model.Networks;
 import com.bloxbean.cardano.client.plutus.spec.ConstrPlutusData;
@@ -45,6 +47,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -55,9 +58,14 @@ import java.util.Set;
 
 import static com.bloxbean.cardano.client.function.helper.SignerProviders.subSignerFrom;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -173,6 +181,42 @@ class SubTxPlanTest {
     }
 
     @Test
+    void expiryBetweenSigningAndSubmissionStopsTheBatch() throws Exception {
+        var supplier = mock(UtxoSupplier.class);
+        var input = Utxo.builder().txHash(ID).outputIndex(0)
+                .address(ALICE.baseAddress()).amount(List.of(Amount.ada(15))).build();
+        var fee = Utxo.builder().txHash("cd".repeat(32)).outputIndex(0)
+                .address(ALICE.baseAddress()).amount(List.of(Amount.ada(5))).build();
+        when(supplier.getTxOutput(ID, 0)).thenReturn(Optional.of(input));
+        when(supplier.getPage(ALICE.baseAddress(), 100, 0, OrderEnum.asc)).thenReturn(List.of(input, fee));
+        var builder = new QuickTxBuilder(supplier, () -> ProtocolParams.builder().coinsPerUtxoSize("4310")
+                .protocolMajorVer(12).minFeeA(44).minFeeB(155381).maxTxSize(16384).maxValSize("5000").build(), null);
+        var payment = new Tx().from(ALICE.baseAddress()).collectFrom(List.of(input))
+                .payToAddress(ALICE.enterpriseAddress(), Amount.ada(10));
+        var child = builder.composeSubTx(payment).validTo(51).withSigner(subSignerFrom(ALICE)).buildAndSign();
+        var plan = TxPlan.nestedTransaction(SignedSubTxRef.of("store://payment", child));
+        var step = FlowStep.builder("payment").withTxPlan(plan).build();
+        var backend = mock(BackendService.class);
+        var blocks = mock(BlockService.class);
+        when(backend.getBlockService()).thenReturn(blocks);
+        when(blocks.getLatestBlock()).thenReturn(Result.success("tip").withValue(Block.builder().slot(50).build()))
+                .thenReturn(Result.success("tip").withValue(Block.builder().slot(51).build()));
+        var processor = mock(TransactionProcessor.class);
+        var persistence = mock(PersistencePort.class);
+        var runtime = new BatchRunner.Runtime(backend, ref -> child.toCbor(), (id, batch) -> batch
+                .feePayer(ALICE.baseAddress()).maxFee(Amount.ada(1)).withSigner(subSignerFrom(ALICE)));
+        var runner = new BatchRunner(runtime, processor, persistence, FlowScheduler.system(), mock(FlowListener.class),
+                snapshot -> {});
+        var result = runner.run(step, new FlowExecutionContext("expiry"), Map.of(), builder, null, () -> false,
+                Duration.ofSeconds(1), Duration.ofMillis(10));
+        assertFalse(result.isSuccessful());
+        assertTrue(result.getError().getMessage().contains("validity interval"));
+        verify(persistence).onBatchPrepared(eq(step), any(BatchSnapshot.class));
+        verify(persistence, never()).onBatchSubmitting(step);
+        verifyNoInteractions(processor);
+    }
+
+    @Test
     void confirmedPhaseTwoFailureConsumesOnlyCollateralAndExposesNoPayments() throws Exception {
         var supplier = mock(UtxoSupplier.class);
         var mintInput = Utxo.builder().txHash(ID).outputIndex(0)
@@ -222,6 +266,27 @@ class SubTxPlanTest {
         verifyNoInteractions(processor);
         assertEquals(BatchSnapshot.Outcome.PHASE_TWO_FAILED, snapshot.observe(backend));
         assertEquals(List.of(new TransactionInput(collateral.getTxHash(), 0)), snapshot.consumedInputs(backend));
+
+        var blocks = mock(BlockService.class);
+        when(backend.getBlockService()).thenReturn(blocks);
+        when(blocks.getLatestBlock()).thenReturn(Result.success("tip").withValue(Block.builder().slot(50).build()));
+        when(processor.submitTransaction(batch)).thenReturn(Result.success("accepted").withValue(id));
+        var runtime = new BatchRunner.Runtime(backend, ref -> child.toCbor(), (stepId, candidate) -> candidate
+                .feePayer(ALICE.baseAddress()).maxFee(Amount.ada(1)).maxCollateral(Amount.ada(5))
+                .withEvaluator(bytes -> List.of(new BatchEvaluator.Usage(0, RedeemerTag.Mint, 0, 1, 1)))
+                .withSigner(subSignerFrom(ALICE)));
+        var persistence = mock(PersistencePort.class);
+        var runner = new BatchRunner(runtime, processor, persistence, FlowScheduler.system(), mock(FlowListener.class),
+                reserved -> {});
+        var plan = TxPlan.nestedTransaction(SignedSubTxRef.of("store://mint", child));
+        var claim = FlowStep.builder("claim").withTxPlan(plan).build();
+        var result = runner.run(claim, new FlowExecutionContext("failure"), Map.of(), builder, null, () -> false,
+                Duration.ofSeconds(1), Duration.ofMillis(10));
+        verify(persistence).onBatchFailed(eq(claim), any(BatchSnapshot.class));
+        assertFalse(result.isSuccessful());
+        assertEquals(id, result.getTransactionHash());
+        assertEquals(snapshot.collateral(), result.getSpentInputs());
+        assertTrue(result.getOutputUtxos().isEmpty());
         assertThrows(FlowExecutionException.class, () -> snapshot.materialize("prepare",
                 Map.of("funds", new TransactionInput(child.getTxId(), 0)), plan(), backend));
     }

@@ -8,6 +8,7 @@ import com.bloxbean.cardano.client.api.model.Amount;
 import com.bloxbean.cardano.client.api.model.Utxo;
 import com.bloxbean.cardano.client.backend.api.BackendService;
 import com.bloxbean.cardano.client.backend.api.DefaultUtxoSupplier;
+import com.bloxbean.cardano.client.quicktx.BatchContext;
 import com.bloxbean.cardano.client.quicktx.serialization.TxPlan;
 import com.bloxbean.cardano.client.spec.Era;
 import com.bloxbean.cardano.client.transaction.raw.RawInput;
@@ -32,6 +33,8 @@ import java.util.OptionalLong;
  * checked afresh for each dependent plan. Absence does not authorize a resubmission.
  */
 public final class BatchSnapshot {
+    private static final int MAX_OUTPUT_PAGES = 100;
+
     public enum Outcome { UNOBSERVED, CONFIRMED, PHASE_TWO_FAILED }
 
     private final SignedPayload.InlineCbor payload;
@@ -125,14 +128,37 @@ public final class BatchSnapshot {
     }
 
     public Outcome observe(BackendService backend) throws ApiException {
-        var result = backend.getTransactionService().getTransaction(payload.transactionHash());
+        return observe(backend, payload.transactionHash());
+    }
+
+    static Outcome observe(BackendService backend, String hash) throws ApiException {
+        var result = backend.getTransactionService().getTransaction(hash);
         if (result.code() == 404)
             return Outcome.UNOBSERVED;
         var tx = result.getValue();
-        if (!result.isSuccessful() || tx == null || !payload.transactionHash().equals(tx.getHash())
+        if (!result.isSuccessful() || tx == null || !hash.equals(tx.getHash())
                 || tx.getBlock() == null || tx.getBlock().isBlank() || tx.getValidContract() == null)
-            throw new FlowExecutionException("Cannot establish the outcome of " + payload.transactionHash());
+            throw new FlowExecutionException("Cannot establish the outcome of " + hash);
         return tx.getValidContract() ? Outcome.CONFIRMED : Outcome.PHASE_TWO_FAILED;
+    }
+
+    /**
+     * Explicit application approval after reconciling an uncertain or rolled-back submission.
+     * Returns only the original bytes. Neither signs nor submits. A 404 alone is insufficient.
+     */
+    public byte[] reauthorize(BackendService backend, BatchContext approval) throws ApiException {
+        if (observe(backend) != Outcome.UNOBSERVED)
+            throw new FlowExecutionException("Cannot replay an included batch");
+        var bytes = payload.cbor();
+        approval.currentSlot(currentSlot(backend)).verifyForResubmission(bytes);
+        return bytes;
+    }
+
+    static long currentSlot(BackendService backend) throws ApiException {
+        var tip = backend.getBlockService().getLatestBlock();
+        if (!tip.isSuccessful() || tip.getValue() == null || tip.getValue().getSlot() < 0)
+            throw new FlowExecutionException("Cannot establish current slot");
+        return tip.getValue().getSlot();
     }
 
     /** Reconcile the consumed inputs for a confirmed success or phase-two failure. */
@@ -170,12 +196,14 @@ public final class BatchSnapshot {
         return FlowExecutionContext.materializeConfirmed(stepId, outputs, next);
     }
 
-    private static Utxo findLive(UtxoSupplier supplier, String address, TransactionInput ref) {
+    static Utxo findLive(UtxoSupplier supplier, String address, TransactionInput ref) {
         var seen = new HashSet<TransactionInput>();
-        for (int page = 0; ; page++) {
+        for (int page = 0; page < MAX_OUTPUT_PAGES; page++) {
             var items = supplier.getPage(address, UtxoSupplier.DEFAULT_NR_OF_ITEMS_TO_FETCH, page, OrderEnum.asc);
             if (items == null || items.isEmpty())
                 throw new FlowExecutionException("Batch output is missing or spent");
+            if (items.size() > UtxoSupplier.DEFAULT_NR_OF_ITEMS_TO_FETCH)
+                throw new FlowExecutionException("Oversized address page");
             for (var item : items) {
                 var input = new TransactionInput(item.getTxHash(), item.getOutputIndex());
                 if (!address.equals(item.getAddress()) || !seen.add(input))
@@ -184,5 +212,6 @@ public final class BatchSnapshot {
                     return item;
             }
         }
+        throw new FlowExecutionException("Cannot verify batch output within the page limit");
     }
 }

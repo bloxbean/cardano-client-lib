@@ -88,7 +88,7 @@ public final class BatchContext {
         plannedGuard = plan.getRequiredTopLevelKey();
         if (!plan.getTxs().isEmpty()) {
             plannedParent = ParentTerms.from((Tx) plan.getTxs().get(0), plan.getBudgetMemory(), plan.getBudgetSteps());
-            if (plannedSettlement == null && plannedParent.change() != null)
+            if (plannedSettlement == null && plan.getBudgetMemory() == null && plannedParent.change() != null)
                 throw new TxBuildException("Sponsor change must return to the fee payer");
         }
         return this;
@@ -130,7 +130,7 @@ public final class BatchContext {
         return this;
     }
 
-    /** Approve the exact parent mint, payments, change and execution budget. */
+    /** Approve the exact parent spends, mint, payments, change and per-purpose execution budget. */
     public BatchContext parent(Tx tx, long memory, long steps) {
         parent = ParentTerms.from(tx, memory, steps);
         return this;
@@ -253,7 +253,21 @@ public final class BatchContext {
 
     /** Returns signed submission-format bytes for offline inspection. */
     public byte[] buildAndSign() {
-        if (payer == null || localLimit == null || signer == null || slot < 0)
+        return build(signer);
+    }
+
+    /**
+     * Recheck a previously signed batch against current local terms and live inputs without signing.
+     * The caller must first reconcile the previous attempt and supply a fresh current slot.
+     * Any change, including different input selection, requires a new parent signature.
+     */
+    public void verifyForResubmission(byte[] signed) {
+        var original = signed.clone();
+        build(ignored -> original);
+    }
+
+    private byte[] build(UnaryOperator<byte[]> sign) {
+        if (payer == null || localLimit == null || sign == null || slot < 0)
             throw new TxBuildException("A local feePayer, maxFee, signer and currentSlot are required");
         var inspection = inspect();
         var report = inspection.report();
@@ -270,22 +284,22 @@ public final class BatchContext {
         var reserved = inspection.reserved();
         var execution = inspection.execution();
         execution.approveGuard(report, scriptGuard);
-        if (terms.mint() != null)
-            execution.approveMint(report, terms.mint());
+        execution.approveParent(report, terms);
         if (execution.required() && (collateralLimit == null || evaluator == null))
             throw new TxBuildException("Plutus requires a local maxCollateral and batch evaluator");
         var sponsor = new SponsorBalance(inspection.available(), inspection.params(), scripts, payer, report.maxFee(), children);
-        sponsor.attachGuard(report, scriptGuard);
-        if (terms.mint() != null)
-            sponsor.attachMint(terms.mint());
         if (execution.required())
             sponsor.prepareScripts(execution.fee(), plannedCollateralLimit == null ? collateralLimit
                     : collateralLimit.min(plannedCollateralLimit), reserved, terms.inputs());
         var childSpends = Set.copyOf(reserved);
-        var unsigned = sponsor.balance(report, terms, reserved, inspection.scriptBytes(), maxRefScriptSizePerTx);
+        var unsigned = sponsor.balance(report, terms, reserved, inspection.scriptBytes(),
+                maxRefScriptSizePerTx, scriptGuard);
         verifySponsor(unsigned, reserved, childSpends, address, report, inspection.params(), terms);
-        if (scriptGuard != null || terms.mint() != null)
-            execution.verifyIntegrity(RawTx.of(unsigned.getTxBytes()), terms.mint());
+        if (scriptGuard != null || terms.mint() != null || !terms.spends().isEmpty()) {
+            var raw = RawTx.of(unsigned.getTxBytes());
+            execution.bindSpends(raw, terms);
+            execution.verifyIntegrity(raw, terms.mint());
+        }
         execution.evaluate(evaluator, unsigned.getTxBytes());
         // Re-read the live address pages after selection, immediately before releasing the body to a signer.
         var latest = new BatchUtxos(builder.getUtxoSupplier());
@@ -293,7 +307,7 @@ public final class BatchContext {
             latest.verify(input);
         for (Utxo ref : inspection.available().references())
             latest.verify(ref);
-        byte[] signed = signer.apply(unsigned.getTxBytes()).clone();
+        byte[] signed = sign.apply(unsigned.getTxBytes()).clone();
         verifyParent(unsigned, signed, key);
         return signed;
     }
@@ -305,19 +319,20 @@ public final class BatchContext {
             checkPayer(parent.sender());
         if (plannedParent != null) {
             if (parent == null) {
-                if (plannedParent.mint() != null)
-                    throw new TxBuildException("Parent mint requires local approval");
+                if (plannedParent.mint() != null || !plannedParent.spends().isEmpty())
+                    throw new TxBuildException("Parent scripts require local approval");
                 if (!plannedParent.outputs().isEmpty() || !plannedParent.destination(payer).equals(payer))
                     throw new TxBuildException("Parent payments and change require local approval");
                 return plannedParent;
             }
             if (!Objects.equals(plannedParent.mint(), parent.mint())
+                    || !plannedParent.spends().equals(parent.spends())
                     || !plannedParent.outputs().equals(parent.outputs())
                     || !plannedParent.destination(payer).equals(parent.destination(payer))
                     || !plannedParent.inputs().equals(parent.inputs()))
                 throw new TxBuildException("Parent differs from locally approved inputs, payments or change");
         }
-        return parent == null ? new ParentTerms(payer, payer, List.of(), List.of(), null) : parent;
+        return parent == null ? new ParentTerms(payer, payer, List.of(), List.of(), null, List.of()) : parent;
     }
 
     private void checkPayer(String expected) {
@@ -342,6 +357,7 @@ public final class BatchContext {
         long scriptBytes = 0;
         var balance = new HashMap<String, BigInteger>();
         Set<Utxo> inputs = new HashSet<>();
+        var references = new HashSet<String>();
         for (var input : raw.body(Era.Dijkstra).inputs()) {
             String hash = HexUtil.encodeHexString(input.transactionId());
             if (childIds.contains(hash))
@@ -355,9 +371,8 @@ public final class BatchContext {
                     || (!address.isScriptHashInPaymentPart() && !child.getSignerHashes().contains(paymentKey(address))))
                 throw new TxBuildException("Wrong network or missing payment witness in child " + child.getTxId());
             BatchUtxos.amounts(utxo).forEach((unit, amount) -> balance.merge(unit, amount, BigInteger::add));
-            scriptBytes += BatchUtxos.scriptSize(utxo, scripts);
+            scriptBytes += BatchUtxos.scriptSize(utxo, scripts, references);
         }
-        var references = new HashSet<String>();
         for (var input : raw.body(Era.Dijkstra).referenceInputs().orElse(List.of())) {
             String hash = HexUtil.encodeHexString(input.transactionId());
             if (childIds.contains(hash))

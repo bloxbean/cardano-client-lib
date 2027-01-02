@@ -72,16 +72,16 @@ final class BatchScripts {
     private final Set<String> availableScripts = new HashSet<>();
     private final Set<String> requiredScripts = new HashSet<>();
 
+    static final Comparator<TransactionInput> INPUT_ORDER = Comparator.comparing(TransactionInput::getTransactionId)
+            .thenComparingInt(TransactionInput::getIndex);
+
     void check(int child, RawTx raw, Set<Utxo> inputs, Set<String> referenceScripts) {
         var body = raw.body(Era.Dijkstra);
         var purposes = new HashMap<Pointer, String>();
         var policies = body.mint().stream().map(policy -> HexUtil.encodeHexString(policy.policyId())).sorted().toList();
         for (int i = 0; i < policies.size(); i++)
             purposes.put(new Pointer(child, RedeemerTag.Mint, i), policies.get(i));
-        var sorted = body.inputs().stream().map(input ->
-                new TransactionInput(HexUtil.encodeHexString(input.transactionId()), input.index()))
-                .sorted(Comparator.comparing(TransactionInput::getTransactionId)
-                        .thenComparingInt(TransactionInput::getIndex)).toList();
+        var sorted = sortedInputs(raw);
         for (var utxo : inputs) {
             var address = new Address(utxo.getAddress());
             if (!address.isScriptHashInPaymentPart())
@@ -128,9 +128,14 @@ final class BatchScripts {
                     new ExUnits(BigInteger.valueOf(guard.memory()), BigInteger.valueOf(guard.steps())));
     }
 
-    void approveMint(BatchBalance report, ParentTerms.Mint mint) {
-        if (report.requiredTopLevelScript() != null)
-            throw new TxBuildException("Cannot combine a parent mint with a script guard");
+    void approveParent(BatchBalance report, ParentTerms terms) {
+        for (var spend : terms.spends())
+            reserve(spend.units());
+        var mint = terms.mint();
+        if (mint == null)
+            return;
+        if (mint.version() == PlutusVersion.v3 && (report.requiredTopLevelScript() != null || !terms.spends().isEmpty()))
+            throw new TxBuildException("Cannot mix V3 and V4 in a parent");
         if (mint.version() == PlutusVersion.v3 && !report.aggregate().equals(SubTxDelta.ZERO))
             throw new TxBuildException("A V3 parent must balance independently");
         charge(new Pointer(null, RedeemerTag.Mint, 0),
@@ -148,7 +153,29 @@ final class BatchScripts {
             throw new TxBuildException("Invalid script integrity hash");
     }
 
+    private static List<TransactionInput> sortedInputs(RawTx raw) {
+        return raw.body(Era.Dijkstra).inputs().stream()
+                .map(input -> new TransactionInput(HexUtil.encodeHexString(input.transactionId()), input.index()))
+                .sorted(INPUT_ORDER).toList();
+    }
+
+    // Parent spending indices become final only after sponsor input selection.
+    void bindSpends(RawTx raw, ParentTerms terms) {
+        var inputs = sortedInputs(raw);
+        for (var spend : terms.spends()) {
+            int index = inputs.indexOf(spend.input());
+            if (index < 0 || budgets.put(new Pointer(null, RedeemerTag.Spend, index), spend.units()) != null)
+                throw new TxBuildException("Missing or duplicate parent spend");
+        }
+    }
+
     private void charge(Pointer pointer, ExUnits units) {
+        reserve(units);
+        if (budgets.put(pointer, units) != null)
+            throw new TxBuildException("Duplicate execution budget");
+    }
+
+    private void reserve(ExUnits units) {
         memory = memory.add(units.getMem());
         steps = steps.add(units.getSteps());
         if (params.getMaxTxExMem() == null || params.getMaxTxExSteps() == null)
@@ -157,12 +184,10 @@ final class BatchScripts {
                 || memory.compareTo(new BigInteger(params.getMaxTxExMem())) > 0
                 || steps.compareTo(new BigInteger(params.getMaxTxExSteps())) > 0)
             throw new TxBuildException("Invalid or excessive aggregate execution budget");
-        if (budgets.put(pointer, units) != null)
-            throw new TxBuildException("Duplicate execution budget");
     }
 
     boolean required() {
-        return !budgets.isEmpty();
+        return memory.signum() > 0;
     }
 
     BigInteger fee() {

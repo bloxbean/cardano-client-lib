@@ -106,6 +106,8 @@ reference script, configure a script supplier, the Dijkstra fee tiers and
 `.maxRefScriptSizePerTx(bytes)` with the network's protocol parameter 35. The build fails
 if script size or input availability cannot be established. Use a supplier that reports the
 current UTxOs, including reference script hashes, and supports paging by exact address.
+Each batch inspection and final input check allows 100 uncached pages across all addresses.
+Exhausting that limit means availability is unknown and stops signing.
 
 For a portable plan, pin each signed artifact in order. Only the runtime resolves the
 references. A plan can tighten the fee limit and constrain the payer. It cannot authorize
@@ -210,10 +212,32 @@ A parent can mint under one inline V3 or V4 policy. Use `Tx.mintAsset(script, as
 and approve the exact intent and budget with `.parent(tx, memory, steps)`. For a portable plan,
 use `.addTransaction(tx).scriptBudget(memory, steps)` and repeat local approval at runtime.
 Use explicit payments to route minted assets. A V3 parent must balance independently.
-A V4 parent may supply an approved child request through `.settle(terms)`. Parent minting and
-a script guard cannot currently be combined.
+A V4 parent may supply an approved child request through `.settle(terms)`. It can also spend
+fixed inputs with inline datums under one inline V4 validator. Repeat `collectFrom` for additional
+inputs. The budget applies to each spend and mint separately. A script guard has its own approval
+and budget. The same V4 validator can serve all three purposes.
 
-### Sequential TxFlow
+```java
+Tx claim = new Tx()
+    .collectFrom(escrowInput, redeemer)
+    .attachSpendingValidator(validator)
+    .payToAddress(beneficiary, Amount.ada(12));
+TxPlan plan = TxPlan.nestedTransaction(SignedSubTxRef.of("store://payment", child))
+    .addTransaction(claim).scriptBudget(100_000, 10_000_000);
+
+byte[] signed = builder.composeBatch(TxPlan.from(plan.toYaml()), approvedStore::readBytes)
+    .parent(claim, 100_000, 10_000_000)
+    .currentSlot(currentSlot).feePayer(sponsor.baseAddress())
+    .maxFee(Amount.ada(1)).maxCollateral(Amount.ada(3))
+    .withEvaluator(evaluator).withSigner(SignerProviders.subSignerFrom(sponsor))
+    .buildAndSign();
+```
+
+The local `claim` must come from the approver. Check the expected inputs, redeemers, validator
+and recipients independently of any plan received from another party. A V3 parent policy cannot
+be combined with V4 spending or guarding in that parent.
+
+### Nested transactions in TxFlow
 
 A nested step submits the whole signed batch once. Use a pinned `nested_transaction` plan
 in `FlowStep.withTxPlan` or under the step's `transaction` in portable TxFlow v1 YAML.
@@ -223,7 +247,8 @@ var step = FlowStep.builder("settlement")
     .withTxPlan(TxPlan.nestedTransaction(SignedSubTxRef.of("store://alice", child)))
     .bindOutput("alice_change", FlowOutputSelector.child(child.getTxId(), 1))
     .build();
-var flow = TxFlow.builder("payments").addStep(step).build();
+var flow = TxFlow.builder("payments").withChainingMode(ChainingMode.PIPELINED)
+    .addStep(step).build();
 var engine = FlowEngine.builder(backend).executor(workers).maintenanceExecutor(maintenance)
     .store(store)
     .nestedTransactions(approvedStore::readBytes, (id, batch) -> batch
@@ -235,8 +260,27 @@ var result = engine.executeSync(FlowExecutionRequest.builder(flow).build());
 
 Use the child's actual local output index. The example assumes payment at index 0 and change
 at 1. In YAML use `select: {child_id: "<child-id>", output_index: 1}`. Omitting `child_id`
-selects a parent output. A dependent step waits for confirmation and explicit phase-two success.
-Only sequential execution is supported. TxStream rejects nested work items.
+selects a parent output. Use `flow_output: {step: settlement, output: alice_change}` in a later
+step to spend that exact output. Use `fundsFrom("settlement")` for automatic selection by
+address. A `needs` relationship alone only orders the steps.
+
+Choose the mode with `withChainingMode` in Java or `spec.execution.mode` in YAML.
+
+| Mode | When the next step starts |
+| --- | --- |
+| `SEQUENTIAL` (default) | After confirmation and explicit phase-two success of the nested parent |
+| `PIPELINED` | After the preceding submission is accepted with its expected transaction ID |
+| `BATCH` | During the build phase. All steps must sign before the first submission |
+
+Each nested step is atomic. TxFlow submits steps separately in order, so an earlier step can
+confirm even if a later one fails. In both faster modes, the engine can build against pending
+outputs from earlier signed transactions. It publishes nested outputs only after confirmation
+and phase-two success. Use sequential mode if a script evaluator requires confirmed inputs.
+Ordinary payments in a flow with nested steps also use Dijkstra encoding.
+
+If a submission is uncertain, reconcile the stored attempts before retrying. Pipelined and
+batch flows with nested steps reject automatic rollback rebuilds. TxStream rejects nested
+work items.
 
 ### TxFlow recovery
 
@@ -252,6 +296,21 @@ A missing parent leaves the outcome unknown. Reconcile it before retrying.
 For confirmed transactions, `consumedInputs(backend)` returns normal spends on success
 or collateral alone on phase-two failure.
 
+For an explicitly approved retry after reconciliation, supply a fresh context with the original
+ordered children and current local terms. For example, a payment sponsor can reuse the signatures
+without providing any signing keys.
+
+```java
+var approval = builder.composeBatch(child)
+    .feePayer(sponsor.baseAddress()).maxFee(Amount.ada(1));
+byte[] replay = snapshot.reauthorize(backend, approval);
+```
+
+This checks the inclusion status, current slot, live inputs, terms, limits and signatures.
+For scripts, supply the evaluator and collateral cap again. Reauthorization returns the original
+bytes without submitting them. If input selection or any encoded detail changes, sign a new parent.
+A missing transaction alone cannot establish that an earlier submission failed.
+
 ```java
 var bindings = Map.of("alice_change", new TransactionInput(sell.getTxId(), 0));
 TxPlan resolved = snapshot.materialize("settlement", bindings, nextPlan, backend);
@@ -263,10 +322,27 @@ availability. Keep tracking rollbacks and competing spends.
 
 #### Run the nested transaction tests on Yano
 
-Extract the JVM ZIP from [Yano 0.1.0-pre23](https://github.com/bloxbean/yano/releases/tag/v0.1.0-pre23)
-into a fresh directory. From the directory containing `yano.jar`, start a private Dijkstra
-devnet with Java 25. The HTTP API listens on loopback. Yano also needs a free node port
-(17337 below) for block production.
+The pre23 release drops transactions that use an existing V4 reference script during block
+selection. The tested build combines [Yano #468](https://github.com/bloxbean/yano/pull/468)
+with [#473](https://github.com/bloxbean/yano/pull/473) for standalone V4 publication,
+[#474](https://github.com/bloxbean/yano/pull/474) for V3 cost model checks and
+[#475](https://github.com/bloxbean/yano/pull/475) for skipped epochs. To reproduce it,
+use Java 25 in a fresh Yano checkout and build the pinned revisions below.
+
+```sh
+git fetch origin refs/pull/468/head refs/pull/473/head refs/pull/474/head refs/pull/475/head
+git switch --detach cbc59da55090d01662e42ce7d5eed24e83cc6d13
+git merge --no-ff --no-edit d14b94248916a04b2609b0a3447291bcdb2a3cc0
+git merge --no-ff --no-edit 9ee9e3d67c8a513750b69a4c302a19002fa25e1e
+git merge --no-ff --no-edit 84e890725a3a909d224ddad8c396bebe6c107066
+./gradlew :app:quarkusBuild
+devnet=$(mktemp -d)
+cp -R app/build/yano.jar app/config "$devnet/"
+cd "$devnet"
+```
+
+Start the Dijkstra devnet with JuLC. The HTTP API listens on loopback. Yano also needs
+a free node port (17337 below) for block production.
 
 ```sh
 java -Xmx768m -Dquarkus.profile=devnet-dijkstra -Dquarkus.http.host=127.0.0.1 \
@@ -274,7 +350,6 @@ java -Xmx768m -Dquarkus.profile=devnet-dijkstra -Dquarkus.http.host=127.0.0.1 \
   -Dyano.block-producer.script-evaluator=julc -jar yano.jar
 ```
 
-Use JuLC for nested evaluation. The default Scalus evaluator in pre23 rejected these batches.
 Once Yano is producing blocks, run the following from the CCL root in another terminal
 with Java 17. Use `--rerun` to run against the current chain even if Gradle has cached a result.
 
@@ -282,20 +357,33 @@ with Java 17. Use `--rerun` to run against the current chain even if Gradle has 
 YANO_DIJKSTRA_PORT=17070 ./gradlew :quicktx:integrationTest --tests '*YanoDijkstraIT' --rerun
 ```
 
-The tests skip when `YANO_DIJKSTRA_PORT` is unset. Each case waits outside the epoch
-transition window because the pre23 mempool may return HTTP 503 while catching up.
-They fund fresh accounts through the local
-faucet and use the Blockfrost backend to submit the exact signed bytes and check confirmed
-parent and child IDs, fees and UTxOs. They cover a two-child YAML plan, an externally encoded
+The rollback test rewinds the entire node and replays two dependent batches in order.
+Use a separate disposable devnet with fresh chain state for this test. For example, run the full suite against a second node on port 17071.
+
+```sh
+YANO_DIJKSTRA_PORT=17071 YANO_DIJKSTRA_DISPOSABLE=true ./gradlew :quicktx:integrationTest --tests '*YanoDijkstraIT' --rerun
+```
+
+The tests skip when `YANO_DIJKSTRA_PORT` is unset. Each case waits for the mempool to
+catch up around epoch boundaries and keeps explicit expiry slots within the current epoch.
+The tests fund fresh accounts through the local faucet and use the Blockfrost backend
+to submit the exact signed bytes and check confirmed parent and child IDs, fees and UTxOs.
+They cover a two-child YAML plan, an externally encoded
 child with reversed body keys, and the fee for a reference script on a spent input. The
-script test uses the pre23 devnet limit of 204,800 bytes. A competing spend test verifies
+script test uses the devnet limit of 204,800 bytes. A competing spend test verifies
 that Yano rejects the whole stale batch and that the unaffected child can still settle
 with its original signature. The suite also covers a token swap, an ADA subsidy in exchange
 for tokens, both guard types, combined spending and minting, V3 and V4 parent minting, changed
-budgets, reordered children, CIP-172 and sequential YAML flows with named child outputs.
-For a V4 script on an existing reference input the test checks fee sizing and JuLC evaluation
-only. The pre23 block producer tries to measure that script with a Conway decoder and drops the
-transaction. Stop Yano with Ctrl+C when done.
+budgets, reordered children, CIP-172 and YAML flows with named child outputs in all three modes.
+The pipelined and batch cases also mix ordinary payments with nested steps and refuse a second
+approval to check which transactions reached the network.
+It also checks a three-party exchange, V4 burns, a failing guard, parent escrow claims, recovery
+after a submitting JVM exits and rejection of a transaction with an insufficient script budget.
+Yano rejects phase-two-invalid transactions at admission. Confirmed collateral loss is covered
+by the simulated backend in `SubTxPlanTest`.
+The existing V4 reference-input test publishes the script in a child output, confirms a
+second batch that uses it, and checks that the script-bearing UTxO remains unspent.
+Stop Yano with Ctrl+C when done.
 
 ### Stake deposit refunds
 

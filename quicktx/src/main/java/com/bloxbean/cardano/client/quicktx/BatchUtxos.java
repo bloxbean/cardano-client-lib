@@ -28,6 +28,9 @@ import static com.bloxbean.cardano.client.common.CardanoConstants.LOVELACE;
  * A historical output lookup alone is never evidence that a reference is unspent.
  */
 final class BatchUtxos implements UtxoSupplier {
+    // Bound backend work even if every response contains fresh, unrelated UTxOs.
+    private static final int MAX_PAGES = 100;
+    private int remainingPages = MAX_PAGES;
     private final UtxoSupplier source;
     private final Map<String, List<List<Utxo>>> pages = new HashMap<>();
     private final Set<Utxo> references = new HashSet<>();
@@ -51,13 +54,16 @@ final class BatchUtxos implements UtxoSupplier {
             return cached.get(page);
         if (page != cached.size())
             throw new TxBuildException("Unknown input availability: skipped address page");
+        if (remainingPages == 0)
+            throw new TxBuildException("Unknown input availability: batch page limit exceeded");
+        remainingPages--;
         List<Utxo> result;
         try {
             result = source.getPage(address, count, page, order);
         } catch (RuntimeException e) {
             throw new TxBuildException("Unknown input availability at " + address, e);
         }
-        if (result == null)
+        if (result == null || result.size() > count)
             throw new TxBuildException("Unknown input availability at " + address);
         // Keep detached values: some suppliers reuse mutable objects between calls.
         var snapshot = new ArrayList<Utxo>();

@@ -30,6 +30,13 @@ dependencies {
     testImplementation(libs.jazzer.junit)
 }
 
+// Let the opt-in crash/recovery test start a fresh JVM with the same integration classpath.
+tasks.named('integrationTest', Test) {
+    if (System.getenv('YANO_DIJKSTRA_PORT')) {
+        doFirst { systemProperty 'yano.it.classpath', classpath.asPath }
+    }
+}
+
 // Regenerates the intent part of the TxPlan schema from the Jackson model.
 // TxPlanSchemaTest fails until this is run after an intent is added or changed.
 tasks.register('generateTxPlanSchema', JavaExec) {

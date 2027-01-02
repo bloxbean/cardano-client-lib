@@ -8,6 +8,7 @@ import com.bloxbean.cardano.client.quicktx.SubTxDelta;
 import com.bloxbean.cardano.client.quicktx.Tx;
 import com.bloxbean.cardano.client.quicktx.intent.CollectFromIntent;
 import com.bloxbean.cardano.client.quicktx.intent.PaymentIntent;
+import com.bloxbean.cardano.client.quicktx.intent.ScriptCollectFromIntent;
 import com.bloxbean.cardano.client.quicktx.intent.ScriptValidatorAttachmentIntent;
 import com.bloxbean.cardano.client.quicktx.intent.ScriptMintingIntent;
 import com.bloxbean.cardano.client.quicktx.intent.TxInputIntent;
@@ -77,7 +78,7 @@ public class TxPlan {
     private Long steps;
     private BigInteger maxCollateral;
 
-    /** Fixed budget per child redeemer or for the parent mint in a nested plan. */
+    /** Fixed budget per child redeemer or per parent mint and spend in a nested plan. */
     public TxPlan scriptBudget(long memory, long steps) {
         if (!isNestedTransaction())
             requireAutomatic();
@@ -272,8 +273,9 @@ public class TxPlan {
                 || (feePayer != null && feePayerRef != null))
             throw new IllegalArgumentException("Unsupported sponsored batch context");
         if (memory != null && (txList.isEmpty()
-                || txList.get(0).getIntentions().stream().noneMatch(i -> i instanceof ScriptMintingIntent)))
-            throw new IllegalArgumentException("Parent script_budget requires a mint");
+                || txList.get(0).getIntentions().stream().noneMatch(i ->
+                i instanceof ScriptMintingIntent || i instanceof ScriptCollectFromIntent)))
+            throw new IllegalArgumentException("Parent script_budget requires a mint or spend");
         for (var entry : txList) {
             if (!(entry instanceof Tx tx) || tx.getFromRef() != null)
                 throw new IllegalArgumentException("Expected a parent tx funded by the fee payer");
@@ -284,6 +286,7 @@ public class TxPlan {
                 if (intent.getClass() == CollectFromIntent.class
                         || (!sponsorOnly && intent.getClass() == PaymentIntent.class)
                         || (memory != null && (intent.getClass() == ScriptMintingIntent.class
+                        || intent.getClass() == ScriptCollectFromIntent.class
                         || intent.getClass() == ScriptValidatorAttachmentIntent.class)))
                     continue;
                 throw new IllegalArgumentException(sponsorOnly ? "A sponsor may only specify collect_from inputs"
@@ -1022,7 +1025,8 @@ public class TxPlan {
                 Tx tx = new Tx();
                 TransactionDocument.TxContent content = entry.getTx();
 
-                if (NESTED_TRANSACTION.equals(doc.getMode()) && ((doc.getSettle() == null && content.getChangeAddress() != null)
+                if (NESTED_TRANSACTION.equals(doc.getMode()) && ((doc.getSettle() == null
+                        && doc.getScriptBudget() == null && content.getChangeAddress() != null)
                         || content.getChangeDatum() != null || content.getChangeDatumHash() != null))
                     throw new IllegalArgumentException("Sponsor change must return to the fee payer");
                 if (SUB_TRANSACTION.equals(doc.getMode())) {

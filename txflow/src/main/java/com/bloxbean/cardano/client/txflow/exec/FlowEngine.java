@@ -873,7 +873,10 @@ public final class FlowEngine {
                     && compiled.getExecutionPlan().getExecutionSettings().getRollbackPolicy() != null
                     && compiled.getExecutionPlan().getExecutionSettings().getRollbackPolicy().action()
                     == com.bloxbean.cardano.client.txflow.config.RollbackAction.PAUSE_FOR_RECOVERY;
-            if (pauseRollback) {
+            // An earlier accepted transaction can still land if a dependent build or submission fails.
+            boolean pendingChain = batches != null && FlowExecutionContext.containsBatches(compiled.getExecutionPlan())
+                    && legacy.getStepResults().stream().anyMatch(step -> step.getStatus() == FlowStatus.IN_PROGRESS);
+            if (pauseRollback || pendingChain) {
                 state = FlowExecutionState.RECOVERY_REQUIRED;
             }
             FlowError error;
@@ -895,11 +898,11 @@ public final class FlowEngine {
                 boolean safeToRedrive = store != null || request.getIdempotencyKey() != null;
                 error = legacy.getError() != null
                         ? new FlowError(persistenceFailure != null ? persistenceFailure.getCode()
-                                : reconciliationFailure != null || pauseRollback || confirmationTimeout
+                                : reconciliationFailure != null || pauseRollback || confirmationTimeout || pendingChain
                                     ? "TXFLOW_RECOVERY_REQUIRED" : "TXFLOW_EXECUTION_FAILED",
-                                pauseRollback ? FlowErrorCategory.RECOVERY : classify(legacy.getError()),
+                                pauseRollback || pendingChain ? FlowErrorCategory.RECOVERY : classify(legacy.getError()),
                                 legacy.getError().getMessage(), null,
-                                (reconciliationFailure != null || pauseRollback || confirmationTimeout)
+                                (reconciliationFailure != null || pauseRollback || confirmationTimeout || pendingChain)
                                         && safeToRedrive)
                         : null;
             }
@@ -1398,7 +1401,7 @@ public final class FlowEngine {
         }
 
         /**
-         * Opt into sequential Dijkstra steps. The application resolves pinned artifacts and
+         * Opt into Dijkstra steps in sequential, pipelined and batch flows. The application resolves pinned artifacts and
          * supplies local approval and signing policy for the named step on every build.
          * Requires a backend that reports the parent transaction's script validity.
          */
